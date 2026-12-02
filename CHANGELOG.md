@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Publish validated external authorization-server discovery and build
+  authorization-code credential offers for configured credential types.
+  Preserve local pre-authorized exchange when both servers are advertised.
+
 - Allow an explicitly configured credential endpoint to redeem a DPoP-bound
   authorization-code grant after authoritative server readback and wallet proof
   validation. Both grant paths share the issuer-wide nonce and consume replay

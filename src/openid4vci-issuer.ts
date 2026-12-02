@@ -5,6 +5,7 @@ import {
   type CredentialAuthorizationCodeVerifierOptions,
   type VerifiedCredentialAccess,
 } from './credential-authorization-code-verifier.js'
+import {validateCredentialAuthorizationCodeDiscovery} from './credential-authorization-code-metadata.js'
 import {parseOpenIdIssuerUrl} from './openid-issuer-url.js'
 import {verifyWalletProof} from './openid4vci-holder-proof.js'
 import {
@@ -22,6 +23,8 @@ export type OpenId4VciIssuerOptions = Readonly<PreAuthorizedWalletOfferOptions &
   authorizationCode?: Readonly<{
     verification: Omit<CredentialAuthorizationCodeVerifierOptions, 'credentialEndpoint'>
     configurationIds: readonly string[]
+    /** Metadata retrieved by the trusted host before it advertises the external server. */
+    discovery?: Parameters<typeof validateCredentialAuthorizationCodeDiscovery>[1]
     /** Read current approved issuance authority for this verified access token and configuration. */
     resolveCommand(access: VerifiedCredentialAccess, configurationId: string): Promise<WalletIssuanceCommand | undefined>
   }>
@@ -85,6 +88,12 @@ export function createOpenId4VciIssuer(options: OpenId4VciIssuerOptions) {
   }
   const authorizationCode = options.authorizationCode
   const codeConfigurations = new Set(authorizationCode?.configurationIds)
+  const discovery = authorizationCode?.discovery
+    && validateCredentialAuthorizationCodeDiscovery(authorizationCode.verification.policy, authorizationCode.discovery)
+  const externalIssuer = discovery?.authorizationServerIssuer
+  if (externalIssuer === credentialIssuer) {
+    throw new TypeError('External authorization server must have a distinct issuer identifier')
+  }
   let verifyExternal: ReturnType<typeof createCredentialAuthorizationCodeVerifier> | undefined
   if (authorizationCode) {
     if (typeof options.store.consumeExternalForIssuance !== 'function') {
@@ -170,6 +179,24 @@ export function createOpenId4VciIssuer(options: OpenId4VciIssuerOptions) {
   }
 
   return {
+    /** Build the standard offer object. The host can serve it by reference or encode it by value. */
+    createAuthorizationCodeOffer(configurationId: string, issuerState?: string) {
+      if (!externalIssuer || !codeConfigurations.has(configurationId)) {
+        throw new TypeError('Authorization-code offer is not configured for this credential')
+      }
+      if (issuerState !== undefined && (typeof issuerState !== 'string' || !issuerState.trim()
+        || issuerState.length > 4096 || /[\u0000-\u001f\u007f]/u.test(issuerState))) {
+        throw new TypeError('Invalid authorization-code offer state')
+      }
+      return {
+        credential_issuer: credentialIssuer,
+        credential_configuration_ids: [configurationId],
+        grants: {authorization_code: {
+          authorization_server: externalIssuer,
+          ...(issuerState !== undefined && {issuer_state: issuerState}),
+        }},
+      }
+    },
     async prepare(command: WalletIssuanceCommand, configurationId: string) {
       if (!Object.hasOwn(credentialConfigurations, configurationId)) throw new TypeError('Unknown credential configuration')
       const validated = defineCredentialIssuanceRequest(command)
@@ -182,7 +209,7 @@ export function createOpenId4VciIssuer(options: OpenId4VciIssuerOptions) {
       const {pathname} = url
       if (request.method === 'GET') {
         if (pathname === `/.well-known/openid-credential-issuer${issuerPath}`) return Response.json({
-          credential_issuer: credentialIssuer, authorization_servers: [credentialIssuer],
+          credential_issuer: credentialIssuer, authorization_servers: [credentialIssuer, ...(externalIssuer ? [externalIssuer] : [])],
           credential_endpoint: `${credentialIssuer}/credential`, nonce_endpoint: `${credentialIssuer}/nonce`,
           credential_configurations_supported: Object.fromEntries(configurations
             .map(([id, configuration]) => [id, {...configuration,
@@ -196,7 +223,13 @@ export function createOpenId4VciIssuer(options: OpenId4VciIssuerOptions) {
         })
         if (pathname.startsWith(offerPath + '/')) {
           const offer = await offers.readOffer(pathname.slice(offerPath.length + 1))
-          return offer ? Response.json(offer, {headers: noStore}) : requestError(404, 'not_found')
+          if (!offer) return requestError(404, 'not_found')
+          if (externalIssuer) {
+            return Response.json({...offer, grants: {[preAuthorizedCodeGrantType]: {
+              ...offer.grants[preAuthorizedCodeGrantType], authorization_server: credentialIssuer,
+            }}}, {headers: noStore})
+          }
+          return Response.json(offer, {headers: noStore})
         }
       }
       if (request.method === 'POST') {
