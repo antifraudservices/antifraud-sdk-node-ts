@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Bind a trusted EUDI verifier's SD-JWT response to the expected credential
+  type, issuer, registered wallet key and transaction challenge without
+  exposing the presentation.
+
 - Load a common OpenID4VCI authorization-code provider from an
   operator-owned module and validate its discovery and reviewed profiles.
 

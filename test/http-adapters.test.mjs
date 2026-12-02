@@ -1,6 +1,9 @@
 // Flow contract: reuse shared test fixtures and canonical types; do not introduce duplicated literals.
 import assert from 'node:assert/strict'
+import {createHash, randomUUID} from 'node:crypto'
 import test from 'node:test'
+import {exportJWK, generateKeyPair, SignJWT} from 'jose'
+import {toJwkThumbprintSha256Urn} from 'antifraud-data-utils-ts/jwk-thumbprints'
 
 import {
   AntifraudGatewayClient,
@@ -63,6 +66,62 @@ test('maps a wallet response to verified without returning the presentation', as
 
   assert.deepEqual(result, {outcome: 'verified'})
   assert.equal(JSON.stringify(result).includes('sensitive-wallet-presentation'), false)
+})
+
+test('binds a verified SD-JWT response to the expected credential, enrolled key and transaction', async () => {
+  const issuerKeys = await generateKeyPair('ES256')
+  const holder = await generateKeyPair('ES256')
+  const stranger = await generateKeyPair('ES256')
+  const jwk = await exportJWK(holder.publicKey)
+  const otherJwk = await exportJWK(stranger.publicKey)
+  const expectation = {
+    queryId: 'workforce', issuer: 'https://issuer.example', vct: 'https://issuer.example/types/qualification',
+    holderThumbprint: toJwkThumbprintSha256Urn(jwk), clientId: 'x509_san_dns:verifier.example',
+    nonce: randomUUID(),
+  }
+  const presentation = async ({
+    credential = {}, proof = {}, privateKey = holder.privateKey,
+  } = {}) => {
+    const issued = await new SignJWT({vct: expectation.vct, cnf: {jwk}, ...credential})
+      .setProtectedHeader({alg: 'ES256', typ: 'dc+sd-jwt'}).setIssuer(credential.iss ?? expectation.issuer)
+      .sign(issuerKeys.privateKey)
+    // Requesting no claims still requires the signed credential and key binding.
+    const sdJwt = issued + '~'
+    const kb = await new SignJWT({
+      nonce: expectation.nonce, sd_hash: createHash('sha256').update(sdJwt).digest('base64url'), ...proof,
+    }).setProtectedHeader({alg: 'ES256', typ: 'kb+jwt'}).setAudience(proof.aud ?? expectation.clientId)
+      .setIssuedAt().sign(privateKey)
+    return sdJwt + kb
+  }
+  let body
+  const client = new EudiVerifierClient({
+    baseUrl: 'https://verifier.example',
+    fetch: async () => jsonResponse(200, {vp_token: body}),
+  })
+  const valid = await presentation()
+  body = {workforce: [valid]}
+  const result = await client.getBoundSdJwtResult('opaque-transaction', expectation)
+  assert.deepEqual(result, {outcome: 'verified'})
+  assert.equal(JSON.stringify(result).includes(valid), false)
+
+  for (const response of [
+    {other: [valid]},
+    {workforce: [valid, valid]},
+    {workforce: [valid], extra: [valid]},
+    {workforce: [await presentation({credential: {iss: 'https://other-issuer.example'}})]},
+    {workforce: [await presentation({credential: {vct: 'https://issuer.example/types/identity'}})]},
+    {workforce: [await presentation({credential: {cnf: {jwk: otherJwk}}, privateKey: stranger.privateKey})]},
+    {workforce: [await presentation({privateKey: stranger.privateKey})]},
+    {workforce: [await presentation({proof: {nonce: randomUUID()}})]},
+    {workforce: [await presentation({proof: {aud: 'x509_san_dns:other.example'}})]},
+    {workforce: [await presentation({proof: {sd_hash: 'other-credential'}})]},
+    {workforce: [valid.split('~')[0] + '~']},
+  ]) {
+    body = response
+    assert.deepEqual(await client.getBoundSdJwtResult('opaque-transaction', expectation), {
+      outcome: 'denied', reason: 'UnexpectedPresentation',
+    })
+  }
 })
 
 test('preserves the official EUDI Verifier pending, unknown, response code and wallet denial states', async () => {

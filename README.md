@@ -299,6 +299,17 @@ holder identity, current workforce authority and the permitted resource use
 before it grants access. Configure and maintain the verifier's issuer trust and
 relying-party credentials for the EUDI deployment.
 
+To match a single SD-JWT presentation to an enrolled P-256 wallet, call
+`getBoundSdJwtResult(transactionId, expectation)` on the backend. Keep the
+transaction ID, nonce, client ID and DCQL query ID in the authenticated
+application transaction. Resolve the expected issuer, credential type (`vct`)
+and wallet key thumbprint from the application's approved credential profile and
+enrollment record. The SDK checks the expected issuer and type and verifies
+the key-binding signature, nonce, audience and SD-JWT hash. The configured
+reference verifier remains responsible for credential signature, trust,
+disclosures and credential validity. Use this method as part of the same
+application authorization check and consume the successful transaction once.
+
 [EUDI Verifier Endpoint API](https://github.com/eu-digital-identity-wallet/eudi-srv-verifier-endpoint/blob/main/README.md#get-wallet-response) ·
 [OpenID4VP response parameters](https://openid.net/specs/openid-4-verifiable-presentations-1_0-final.html#name-response-parameters) ·
 [EUDI Wallet trust framework](https://github.com/eu-digital-identity-wallet/eudi-doc-architecture-and-reference-framework/blob/v3.0.0/docs/main/06-trust-model.md)
