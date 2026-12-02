@@ -1,3 +1,6 @@
+import {createHash} from 'node:crypto'
+import {decodeJwt, decodeProtectedHeader, importJWK, jwtVerify} from 'jose'
+import {isJwkThumbprintSha256Urn, toJwkThumbprintSha256Urn} from 'antifraud-data-utils-ts/jwk-thumbprints'
 import {parseOpenIdIssuerUrl} from './openid-issuer-url.js'
 
 export interface PresentationTransaction {
@@ -16,6 +19,16 @@ export type PresentationResult =
 export interface PresentationInitialization {
   dcqlQuery: unknown
   nonce: string
+}
+
+/** Server-owned expectations for one enrolled P-256 wallet and one verifier transaction. */
+export interface BoundSdJwtExpectation {
+  readonly queryId: string
+  readonly issuer: string
+  readonly vct: string
+  readonly holderThumbprint: string
+  readonly clientId: string
+  readonly nonce: string
 }
 
 export interface EudiVerifierClientOptions {
@@ -63,6 +76,35 @@ function hasDcqlPresentations(value: unknown): boolean {
       || (isObject(presentation) && Object.keys(presentation).length > 0)))
 }
 
+async function matchesBoundSdJwt(presentations: Record<string, unknown>, expected: BoundSdJwtExpectation): Promise<boolean> {
+  const tokens = presentations[expected.queryId]
+  if (Object.keys(presentations).length !== 1 || !Array.isArray(tokens) || tokens.length !== 1
+    || typeof tokens[0] !== 'string') return false
+  const token = tokens[0]
+  const separator = token.lastIndexOf('~')
+  if (separator < 0 || separator === token.length - 1) return false
+  const issuedJwt = token.slice(0, token.indexOf('~'))
+  try {
+    const issued = decodeJwt(issuedJwt)
+    if (decodeProtectedHeader(issuedJwt).typ !== 'dc+sd-jwt' || issued.iss !== expected.issuer
+      || issued.vct !== expected.vct || (issued._sd_alg ?? 'sha-256') !== 'sha-256'
+      || !isObject(issued.cnf) || !isObject(issued.cnf.jwk)) return false
+    const {kty, crv, x, y} = issued.cnf.jwk
+    if (Object.keys(issued.cnf.jwk).length !== 4 || kty !== 'EC' || crv !== 'P-256'
+      || typeof x !== 'string' || typeof y !== 'string') return false
+    const jwk = {kty, crv, x, y}
+    if (toJwkThumbprintSha256Urn(jwk) !== expected.holderThumbprint) return false
+    const {payload} = await jwtVerify(token.slice(separator + 1), await importJWK(jwk, 'ES256'), {
+      algorithms: ['ES256'], typ: 'kb+jwt', audience: expected.clientId,
+      requiredClaims: ['aud', 'iat', 'nonce', 'sd_hash'],
+    })
+    const sdHash = createHash('sha256').update(token.slice(0, separator + 1), 'ascii').digest('base64url')
+    return payload.aud === expected.clientId && payload.nonce === expected.nonce && payload.sd_hash === sdHash
+  } catch {
+    return false
+  }
+}
+
 export class EudiVerifierClient {
   private readonly baseUrl: string
   private readonly requestUriOrigin: string
@@ -100,6 +142,20 @@ export class EudiVerifierClient {
   }
 
   async getResult(transactionId: string): Promise<PresentationResult> {
+    return this.#readResult(transactionId)
+  }
+
+  /** Binds the trusted verifier's response to the enrolled key without returning wallet data. */
+  async getBoundSdJwtResult(transactionId: string, expectation: BoundSdJwtExpectation): Promise<PresentationResult> {
+    if (!/^[A-Za-z0-9_-]+$/u.test(expectation.queryId)
+      || ![expectation.issuer, expectation.vct, expectation.clientId, expectation.nonce].every(isNonEmptyString)
+      || !isJwkThumbprintSha256Urn(expectation.holderThumbprint)) {
+      throw new TypeError('Invalid EUDI presentation binding')
+    }
+    return this.#readResult(transactionId, expectation)
+  }
+
+  async #readResult(transactionId: string, expectation?: BoundSdJwtExpectation): Promise<PresentationResult> {
     if (!/^[A-Za-z0-9_-]+$/u.test(transactionId)) throw new TypeError('Invalid EUDI verifier transaction ID')
     const response = await this.fetch(
       `${this.baseUrl}/ui/presentations/${encodeURIComponent(transactionId)}`,
@@ -117,7 +173,12 @@ export class EudiVerifierClient {
 
     const value: unknown = await response.json()
     if (isObject(value)) {
-      if (value.error == null && hasDcqlPresentations(value.vp_token)) return {outcome: 'verified'}
+      if (value.error == null && isObject(value.vp_token) && hasDcqlPresentations(value.vp_token)) {
+        if (expectation && !await matchesBoundSdJwt(value.vp_token, expectation)) {
+          return {outcome: 'denied', reason: 'UnexpectedPresentation'}
+        }
+        return {outcome: 'verified'}
+      }
       if (value.vp_token == null && isNonEmptyString(value.error)) {
         return {outcome: value.error === 'access_denied' ? 'denied' : 'failed'}
       }
