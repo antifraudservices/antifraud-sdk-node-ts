@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Load a common OpenID4VCI authorization-code provider from an
+  operator-owned module and validate its discovery and reviewed profiles.
+
 - Publish validated external authorization-server discovery and build
   authorization-code credential offers for configured credential types.
   Preserve local pre-authorized exchange when both servers are advertised.
