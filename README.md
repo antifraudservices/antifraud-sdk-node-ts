@@ -72,9 +72,17 @@ scope for the approved authorization-code flow. Use
 atomic external grant and nonce operation in the same issuer-wide nonce index.
 The issuer verifies the holder's signed proof and its own `c_nonce`, then
 consumes the external token and issuer nonce atomically before issuing.
-Existing credential and authorization server metadata continue to advertise
-the pre-authorized offer. External discovery and wallet interoperability
-require the corresponding hosted authorization server and deployment profile.
+Supply `authorizationCode.discovery` with the trusted metadata snapshots
+to advertise the validated external server in credential issuer discovery.
+Call `createAuthorizationCodeOffer(configurationId, issuerState?)` to obtain
+a standard offer object for a configuration enabled on that server. A host
+may publish the object by reference or launch it by value. An optional
+issuer state is opaque and must be generated and tracked by the host. The
+existing pre-authorized offer identifies the local server when both servers
+are advertised. The hosted authorization server remains responsible for
+processing authorization requests and issuing the code and access token.
+[OpenID4VCI 1.0 credential offers](https://openid.net/specs/openid-4-verifiable-credential-issuance-1_0.html#name-credential-offer)
+
 
 ## Security boundary
 

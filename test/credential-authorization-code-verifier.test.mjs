@@ -135,11 +135,36 @@ test('redeems a verified external grant once across configurations and shares is
       return 'synthetic-signed-credential~'
     },
   }
-  const service = sdk.createOpenId4VciIssuer(options)
-  const dispatch = (url, init) => service.handle(new Request(url, init))
   const resource = new URL(audience)
-  const metadata = await dispatch(resource.origin + '/.well-known/openid-credential-issuer' + resource.pathname)
-  assert.deepEqual((await metadata.json()).authorization_servers, [audience])
+  const metadataUrl = resource.origin + '/.well-known/openid-credential-issuer' + resource.pathname
+  const unpublished = sdk.createOpenId4VciIssuer(options)
+  assert.deepEqual((await (await unpublished.handle(new Request(metadataUrl))).json()).authorization_servers, [audience])
+  const discovery = {
+    authorizationServer: {issuer, jwks_uri: jwksUri, authorization_endpoint: issuer + '/authorize',
+      token_endpoint: issuer + '/token', pushed_authorization_request_endpoint: issuer + '/par',
+      response_types_supported: ['code'], grant_types_supported: ['authorization_code'],
+      code_challenge_methods_supported: ['S256'], dpop_signing_alg_values_supported: ['ES256']},
+    protectedResource: {resource: audience, authorization_servers: [issuer], scopes_supported: [scope],
+      dpop_bound_access_tokens_required: true, dpop_signing_alg_values_supported: ['ES256']},
+  }
+  const offeredOptions = {...options, authorizationCode: {...options.authorizationCode, discovery}}
+  const service = sdk.createOpenId4VciIssuer(offeredOptions)
+  const dispatch = (url, init) => service.handle(new Request(url, init))
+  const metadata = await (await dispatch(metadataUrl)).json()
+  assert.deepEqual(metadata.authorization_servers, [audience, issuer])
+  const state = randomUUID()
+  assert.deepEqual(service.createAuthorizationCodeOffer('first', state), {
+    credential_issuer: audience, credential_configuration_ids: ['first'],
+    grants: {authorization_code: {authorization_server: issuer, issuer_state: state}},
+  })
+  assert.deepEqual(service.createAuthorizationCodeOffer('second').grants, {
+    authorization_code: {authorization_server: issuer},
+  })
+  assert.throws(() => service.createAuthorizationCodeOffer('legacy'), /not configured/i)
+  assert.throws(() => unpublished.createAuthorizationCodeOffer('first'), /not configured/i)
+  assert.throws(() => sdk.createOpenId4VciIssuer({...offeredOptions, authorizationCode: {...offeredOptions.authorizationCode,
+    discovery: {...discovery, authorizationServer: {...discovery.authorizationServer, code_challenge_methods_supported: ['plain']}},
+  }}), /capabilities/i)
   const nonce = async () => (await (await dispatch(audience + '/nonce', {method: 'POST'})).json()).c_nonce
   const token = await signToken()
   const packBody = async (challenge, configurationId) => JSON.stringify({
@@ -165,6 +190,7 @@ test('redeems a verified external grant once across configurations and shares is
   const prepared = await service.prepare(command, 'legacy')
   const offer = await (await dispatch(prepared.offerUri)).json()
   const [grantType] = Object.keys(offer.grants)
+  assert.equal(offer.grants[grantType].authorization_server, audience)
   const {access_token: accessToken} = await (await dispatch(audience + '/token', {method: 'POST', body: new URLSearchParams({
     grant_type: grantType, 'pre-authorized_code': offer.grants[grantType]['pre-authorized_code'], tx_code: prepared.transactionCode,
   })})).json()
