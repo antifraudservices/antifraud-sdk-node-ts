@@ -53,6 +53,7 @@
     "@owf/mdoc": "0.10.0",
     "antifraud-data-utils-ts": "0.4.0",
     "antifraud-sdk-core-ts": "0.1.5",
-    "jose": "4.15.9"
+    "jose": "4.15.9",
+    "oauth4webapi": "3.8.9"
   }
 }

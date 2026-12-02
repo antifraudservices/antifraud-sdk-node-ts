@@ -45,6 +45,15 @@ endpoints on the configured authorization-server origin and inside its
 issuer path. The advertised JWKS URL must match the configured value.
 [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414) · [RFC 9449](https://www.rfc-editor.org/rfc/rfc9449) · [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728)
 
+`createCredentialAuthorizationCodeVerifier` validates RFC 9068 access tokens
+against the pinned authorization server and its JWKS. It also checks the
+requested issuance endpoint, scope, DPoP signature and sender binding. Supply
+the public issuance URL from trusted routing configuration and a shared store
+that atomically reserves proof references across issuer processes. The returned
+access context contains only the identifiers and expiry needed to resolve the
+current issuance grant. The issuer must resolve that grant before checking the
+credential proof nonce and signing.
+
 A hosted issuer integrating authorization code must still use the configured
 authorization server for code exchange and client attestation. Its credential
 resource server must verify the access token's exact issuer and resource

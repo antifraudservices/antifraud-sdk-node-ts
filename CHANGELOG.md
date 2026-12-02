@@ -4,6 +4,8 @@
 
 - Validate external authorization-code discovery against an exact configured
   credential resource, issuer realm, scope, and DPoP capability.
+- Verify signed, DPoP-bound authorization-server access tokens for the configured
+  issuance endpoint and reserve each valid proof atomically before approval.
 
 ## 0.4.2 - 2026-12-02
 
