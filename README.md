@@ -31,6 +31,37 @@ After verification, an authorized index provider performs authoritative readback
 
 OpenID for Verifiable Presentations and the High Assurance Interoperability Profile cover wallet presentation. OpenID for Verifiable Credential Issuance, when used, covers issuance. Adapters must keep their endpoints, states, errors, and audit events separate.
 
+### External authorization-code discovery
+
+`validateCredentialAuthorizationCodeDiscovery(policy, metadata)` checks the
+authorization-server and protected-resource metadata already retrieved by a
+trusted backend. Configure the exact HTTPS authorization server issuer and
+credential resource audience, the trusted JWKS URL, and the single scope
+assigned to that credential. Use metadata from the configured authority and
+resource. The adapter requires authorization code, S256 PKCE, a PAR endpoint, and
+compatible ES256 DPoP with sender-constrained access tokens required by the
+resource. This profile expects the authorization, token, and PAR
+endpoints on the configured authorization-server origin and inside its
+issuer path. The advertised JWKS URL must match the configured value.
+[RFC 8414](https://www.rfc-editor.org/rfc/rfc8414) · [RFC 9449](https://www.rfc-editor.org/rfc/rfc9449) · [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728)
+
+`createCredentialAuthorizationCodeVerifier` validates RFC 9068 access tokens
+against the pinned authorization server and its JWKS. It also checks the
+requested issuance endpoint, scope, DPoP signature and sender binding. Supply
+the public issuance URL from trusted routing configuration and a shared store
+that atomically reserves proof references across issuer processes. The returned
+access context contains only the identifiers and expiry needed to resolve the
+current issuance grant. The issuer must resolve that grant before checking the
+credential proof nonce and signing.
+
+A hosted issuer integrating authorization code must still use the configured
+authorization server for code exchange and client attestation. Its credential
+resource server must verify the access token's exact issuer and resource
+audience, the approved scope, the DPoP request and key binding, and
+durable replay protection before authorizing issuance. The current
+pre-authorized issuer runs independently with its existing grant and proof
+validation.
+
 ## Security boundary
 
 This public repository contains reusable code only. Secrets, trust anchors, live endpoints, tenant identifiers, personal data, and environment manifests remain outside the package.
