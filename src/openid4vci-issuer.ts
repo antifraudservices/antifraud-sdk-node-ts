@@ -1,5 +1,10 @@
 import type {JsonWebKey} from 'node:crypto'
 import {defineCredentialIssuanceRequest} from 'antifraud-data-utils-ts'
+import {
+  createCredentialAuthorizationCodeVerifier,
+  type CredentialAuthorizationCodeVerifierOptions,
+  type VerifiedCredentialAccess,
+} from './credential-authorization-code-verifier.js'
 import {parseOpenIdIssuerUrl} from './openid-issuer-url.js'
 import {verifyWalletProof} from './openid4vci-holder-proof.js'
 import {
@@ -14,6 +19,12 @@ type CredentialConfiguration = Readonly<{scope?: string} & (
 
 export type OpenId4VciIssuerOptions = Readonly<PreAuthorizedWalletOfferOptions & {
   credentialConfigurations: Readonly<Record<string, CredentialConfiguration>>
+  authorizationCode?: Readonly<{
+    verification: Omit<CredentialAuthorizationCodeVerifierOptions, 'credentialEndpoint'>
+    configurationIds: readonly string[]
+    /** Read current approved issuance authority for this verified access token and configuration. */
+    resolveCommand(access: VerifiedCredentialAccess, configurationId: string): Promise<WalletIssuanceCommand | undefined>
+  }>
   /** Recheck issuer policy against current authoritative state, then sign. */
   issue(command: WalletIssuanceCommand, holderKey: JsonWebKey, configurationId: string): Promise<string | undefined>
 }>
@@ -72,19 +83,38 @@ export function createOpenId4VciIssuer(options: OpenId4VciIssuerOptions) {
   })) {
     throw new TypeError('At least one configured credential is required')
   }
+  const authorizationCode = options.authorizationCode
+  const codeConfigurations = new Set(authorizationCode?.configurationIds)
+  let verifyExternal: ReturnType<typeof createCredentialAuthorizationCodeVerifier> | undefined
+  if (authorizationCode) {
+    if (typeof options.store.consumeExternalForIssuance !== 'function') {
+      throw new TypeError('Authorization-code issuance requires atomic external grant and nonce consumption')
+    }
+    if (!codeConfigurations.size || [...codeConfigurations].some(id =>
+      !Object.hasOwn(credentialConfigurations, id)
+      || credentialConfigurations[id]?.scope !== authorizationCode.verification.policy.credentialScope)) {
+      throw new TypeError('Authorization-code configurations must declare the configured credential scope')
+    }
+    verifyExternal = createCredentialAuthorizationCodeVerifier({
+      ...authorizationCode.verification, credentialEndpoint: credentialIssuer + '/credential',
+    })
+  }
 
   async function redeem(request: Request) {
-    const token = /^Bearer (\S+)$/iu.exec(request.headers.get('authorization') ?? '')?.[1]
+    const authorization = request.headers.get('authorization') ?? ''
+    const dpop = /^DPoP /iu.test(authorization)
+    const external = dpop ? await verifyExternal?.(request) : undefined
+    const token = /^Bearer (\S+)$/iu.exec(authorization)?.[1]
     const grant = token ? await offers.resolveGrant(token) : undefined
-    if (!grant) return Response.json({error: 'invalid_token'}, {
-      status: 401, headers: {...noStore, 'www-authenticate': 'Bearer error="invalid_token"'},
+    if (!grant && !external) return Response.json({error: 'invalid_token'}, {
+      status: 401, headers: {...noStore, 'www-authenticate': (dpop && verifyExternal ? 'DPoP' : 'Bearer') + ' error="invalid_token"'},
     })
     if (request.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/json') {
       return requestError(400, 'invalid_credential_request')
     }
     const input = readCredentialRequest(await boundedBody(request, 16 * 1024))
-    if (!input || input.configurationId !== grant.configurationId
-      || !Object.hasOwn(credentialConfigurations, input.configurationId)) {
+    if (!input || !Object.hasOwn(credentialConfigurations, input.configurationId)
+      || (grant ? input.configurationId !== grant.configurationId : !codeConfigurations.has(input.configurationId))) {
       return requestError(400, 'invalid_credential_request')
     }
     const configuration = credentialConfigurations[input.configurationId]
@@ -95,8 +125,24 @@ export function createOpenId4VciIssuer(options: OpenId4VciIssuerOptions) {
     } catch {
       return requestError(400, 'invalid_proof')
     }
-    if (!await grant.consumeNonce(proof.nonce, grant.command)) return requestError(400, 'invalid_nonce')
-    const credential = await options.issue(grant.command, proof.holderKey, grant.configurationId)
+    let command: WalletIssuanceCommand
+    if (grant) {
+      if (!await grant.consumeNonce(proof.nonce, grant.command)) return requestError(400, 'invalid_nonce')
+      command = grant.command
+    } else {
+      if (!external || !authorizationCode || !offers.isIssuerNonce(proof.nonce)) return requestError(400, 'invalid_nonce')
+      try {
+        const approved = await authorizationCode.resolveCommand(external, input.configurationId)
+        if (!approved || typeof approved.actorReference !== 'string' || !approved.actorReference.trim()) {
+          return requestError(400, 'credential_request_denied')
+        }
+        command = {...defineCredentialIssuanceRequest(approved), actorReference: approved.actorReference}
+      } catch {
+        return requestError(400, 'credential_request_denied')
+      }
+      if (!await offers.consumeExternalGrant(external, proof.nonce)) return requestError(400, 'invalid_nonce')
+    }
+    const credential = await options.issue(command, proof.holderKey, input.configurationId)
     if (!credential) return requestError(400, 'credential_request_denied')
     if (configuration.format === 'mso_mdoc') {
       if (Buffer.from(credential, 'base64url').toString('base64url') !== credential) {

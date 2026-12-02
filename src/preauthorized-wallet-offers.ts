@@ -1,5 +1,6 @@
-import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
 import type { CredentialIssuanceRequest } from 'antifraud-data-utils-ts'
+import type {VerifiedCredentialAccess} from './credential-authorization-code-verifier.js'
 import { parseOpenIdIssuerUrl } from './openid-issuer-url.js'
 
 export type WalletIssuanceCommand = Readonly<CredentialIssuanceRequest & {actorReference: string}>
@@ -36,6 +37,8 @@ export interface WalletOfferStore {
   compareAndSet(reference: string, revision: number, offer: StoredWalletOffer): Promise<boolean>
   /** Atomically reserves the issuer-wide nonce and marks this grant used. */
   consumeForIssuance(input: {reference: string; revision: number; nonceDigest: string; nonceExpiresAt: number}): Promise<boolean>
+  /** Atomically consumes an external grant and a nonce in the same issuer-wide nonce index. */
+  consumeExternalForIssuance?(input: {grantDigest: string; grantExpiresAt: number; nonceDigest: string; nonceExpiresAt: number}): Promise<boolean>
 }
 
 export interface PreAuthorizedWalletOfferOptions {
@@ -115,6 +118,25 @@ export function createPreAuthorizedWalletOffers(options: PreAuthorizedWalletOffe
     return `${challenge}.${mac('nonce', challenge)}`
   }
 
+  function readNonce(nonce: string) {
+    const [, random, timestamp, signature] = noncePattern.exec(nonce) ?? []
+    const time = now()
+    if (!random || !timestamp || !signature || Number(timestamp) > time || time - Number(timestamp) >= nonceLifetime
+      || !equal(mac('nonce', `${random}.${timestamp}`), signature)) return undefined
+    return {nonceDigest: mac('used-nonce', nonce), nonceExpiresAt: Number(timestamp) + nonceLifetime}
+  }
+
+  async function consumeExternalGrant(access: VerifiedCredentialAccess, nonce: string): Promise<boolean> {
+    const challenge = readNonce(nonce)
+    const grantExpiresAt = access.expiresAt * 1000
+    if (!challenge || !Number.isSafeInteger(grantExpiresAt) || grantExpiresAt <= now()) return false
+    // Keep an already consumed grant consumed after rotating the issuer's nonce secret.
+    const grantDigest = createHash('sha256')
+      .update(JSON.stringify(['authorization-code-grant', credentialIssuer, access.issuer, access.tokenId]))
+      .digest('base64url')
+    return await options.store.consumeExternalForIssuance?.({grantDigest, grantExpiresAt, ...challenge}) ?? false
+  }
+
   async function resolveGrant(token: string): Promise<WalletIssuanceGrant | undefined> {
     const reference = validReference('access', token)
     if (!reference) return undefined
@@ -123,17 +145,15 @@ export function createPreAuthorizedWalletOffers(options: PreAuthorizedWalletOffe
     return {
       command: {...entry.command}, configurationId: entry.configurationId,
       async consumeNonce(nonce, command) {
-        const [, random, timestamp, signature] = noncePattern.exec(nonce) ?? []
-        const time = now()
-        if (!random || !timestamp || !signature || Number(timestamp) > time || time - Number(timestamp) >= nonceLifetime
-          || !equal(mac('nonce', `${random}.${timestamp}`), signature) || entry.expiresAt <= time
+        const challenge = readNonce(nonce)
+        if (!challenge || entry.expiresAt <= now()
           || command.actorReference !== entry.command.actorReference || command.subjectReference !== entry.command.subjectReference
           || command.verificationTransactionId !== entry.command.verificationTransactionId || command.capability !== entry.command.capability) return false
-        return options.store.consumeForIssuance({reference, revision: entry.revision,
-          nonceDigest: mac('used-nonce', nonce), nonceExpiresAt: Number(timestamp) + nonceLifetime})
+        return options.store.consumeForIssuance({reference, revision: entry.revision, ...challenge})
       },
     }
   }
 
-  return {credentialIssuer, prepare, readOffer, exchange, issueNonce, resolveGrant}
+  return {credentialIssuer, prepare, readOffer, exchange, issueNonce, resolveGrant,
+    isIssuerNonce: (nonce: string) => Boolean(readNonce(nonce)), consumeExternalGrant}
 }

@@ -62,6 +62,20 @@ durable replay protection before authorizing issuance. The current
 pre-authorized issuer runs independently with its existing grant and proof
 validation.
 
+`createOpenId4VciIssuer` accepts an optional `authorizationCode` profile.
+Supply the trusted authorization server verifier settings, credential
+configuration IDs with the same configured scope, and a `resolveCommand`
+callback that reads current approval for the verified subject, client and
+configuration. Configure the authorization server to reserve that credential
+scope for the approved authorization-code flow. Use
+`createTransactionalWalletOfferStore` or implement its
+atomic external grant and nonce operation in the same issuer-wide nonce index.
+The issuer verifies the holder's signed proof and its own `c_nonce`, then
+consumes the external token and issuer nonce atomically before issuing.
+Existing credential and authorization server metadata continue to advertise
+the pre-authorized offer. External discovery and wallet interoperability
+require the corresponding hosted authorization server and deployment profile.
+
 ## Security boundary
 
 This public repository contains reusable code only. Secrets, trust anchors, live endpoints, tenant identifiers, personal data, and environment manifests remain outside the package.
