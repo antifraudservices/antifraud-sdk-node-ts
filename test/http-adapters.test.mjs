@@ -38,6 +38,7 @@ test('initializes a by-reference HAIP presentation and returns opaque continuity
   })
 
   assert.equal(transaction.transaction_id, 'opaque-transaction')
+  assert.equal(requests[0].init.redirect, 'error')
   assert.deepEqual(JSON.parse(requests[0].init.body), {
     type: 'vp_token',
     dcql_query: {credentials: []},
@@ -62,6 +63,57 @@ test('maps a wallet response to verified without returning the presentation', as
 
   assert.deepEqual(result, {outcome: 'verified'})
   assert.equal(JSON.stringify(result).includes('sensitive-wallet-presentation'), false)
+})
+
+test('preserves the official EUDI Verifier pending, unknown, response code and wallet denial states', async () => {
+  const responses = [
+    jsonResponse(400, {error: 'PresentationNotSubmitted'}),
+    jsonResponse(400, {error: 'InvalidResponseCode'}),
+    new Response(null, {status: 404}),
+    jsonResponse(200, {error: 'access_denied', error_description: 'private wallet details'}),
+    jsonResponse(200, {error: 'invalid_request', error_description: 'private wallet details'}),
+  ]
+  const client = new EudiVerifierClient({baseUrl: 'https://verifier.example', fetch: async () => responses.shift()})
+  assert.deepEqual(await client.getResult('opaque-transaction'), {outcome: 'pending'})
+  assert.deepEqual(await client.getResult('opaque-transaction'), {outcome: 'failed', reason: 'InvalidResponseCode'})
+  assert.deepEqual(await client.getResult('opaque-transaction'), {outcome: 'failed', reason: 'TransactionNotFound'})
+  assert.deepEqual(await client.getResult('opaque-transaction'), {outcome: 'denied'})
+  assert.deepEqual(await client.getResult('opaque-transaction'), {outcome: 'failed'})
+})
+
+test('rejects malformed or contradictory results without returning wallet data', async () => {
+  const invalid = [
+    {vp_token: null},
+    {vp_token: {}},
+    {vp_token: {credential: []}},
+    {vp_token: {credential: [null]}},
+    {vp_token: {credential: [' ']}},
+    {vp_token: {'bad/query': ['opaque-presentation']}},
+    {vp_token: {credential: ['opaque-presentation']}, error: 'access_denied'},
+    {outcome: 'verified'},
+  ]
+  for (const body of invalid) {
+    const client = new EudiVerifierClient({baseUrl: 'https://verifier.example', fetch: async () => jsonResponse(200, body)})
+    await assert.rejects(client.getResult('opaque-transaction'), /Invalid EUDI verifier result/u)
+  }
+})
+
+test('returns only continuity values for the configured wallet-facing verifier origin', async () => {
+  const input = {dcqlQuery: {credentials: []}, nonce: 'opaque-nonce'}
+  const response = {
+    transaction_id: 'opaque-transaction',
+    client_id: 'x509_san_dns:wallet-facing.example',
+    request_uri: 'https://wallet-facing.example/wallet/request.jwt/opaque',
+    request_uri_method: 'get',
+  }
+  const options = {
+    baseUrl: 'https://verifier.example/api',
+    fetch: async () => jsonResponse(200, {...response, vp_token: {credential: ['private']}}),
+  }
+  await assert.rejects(new EudiVerifierClient(options).initialize(input), /request URI/u)
+  const client = new EudiVerifierClient({...options, requestUriOrigin: 'https://wallet-facing.example'})
+  assert.deepEqual(await client.initialize(input), response)
+  assert.throws(() => new EudiVerifierClient({...options, baseUrl: 'http://verifier.example'}), /HTTPS/u)
 })
 
 test('requests provider issuance with references and rejects caller claims', async () => {
