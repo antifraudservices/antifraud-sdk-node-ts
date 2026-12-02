@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Require a configured HTTPS origin for EUDI Wallet presentation requests and
+  reject redirects and malformed DCQL results. Distinguish the reference
+  verifier's pending, unknown, denied and invalid response-code states without
+  forwarding wallet data or error descriptions.
+
 ## 0.4.1 - 2026-11-23
 
 - Bind a reviewed mdoc offer to the exact approved revision and recheck it

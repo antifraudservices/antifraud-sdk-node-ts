@@ -231,6 +231,25 @@ through these callbacks. A first live check should use an onboarded
 organizational wallet and a synthetic dataset in
 [Pontus-X Testnet](https://docs.pontus-x.eu/docs/getting-started/Publication-guide).
 
+## Poll the EUDI Wallet Verifier Endpoint
+
+Use `EudiVerifierClient` on the server with the trusted reference verifier's
+HTTPS API base URL. Set the optional `requestUriOrigin` to the exact public
+HTTPS origin when the wallet retrieves request objects through a different
+host. The application supplies the DCQL query and nonce from its server-owned
+authorization transaction. The verifier handles the HAIP request and validates
+the wallet response before returning the DCQL `vp_token` dictionary.
+
+The client returns only presentation status. `verified` describes a completed
+presentation reported by that verifier. The application still checks local
+holder identity, current workforce authority and the permitted resource use
+before it grants access. Configure and maintain the verifier's issuer trust and
+relying-party credentials for the EUDI deployment.
+
+[EUDI Verifier Endpoint API](https://github.com/eu-digital-identity-wallet/eudi-srv-verifier-endpoint/blob/main/README.md#get-wallet-response) ·
+[OpenID4VP response parameters](https://openid.net/specs/openid-4-verifiable-presentations-1_0-final.html#name-response-parameters) ·
+[EUDI Wallet trust framework](https://github.com/eu-digital-identity-wallet/eudi-doc-architecture-and-reference-framework/blob/v3.0.0/docs/main/06-trust-model.md)
+
 ## Prepare an authorized wallet offer
 
 Use `AuthoritativeCredentialProviderClient.requestWalletCredentialOffer` from
