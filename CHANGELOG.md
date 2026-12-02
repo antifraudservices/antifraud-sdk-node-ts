@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Allow an explicitly configured credential endpoint to redeem a DPoP-bound
+  authorization-code grant after authoritative server readback and wallet proof
+  validation. Both grant paths share the issuer-wide nonce and consume replay
+  state atomically.
+
 - Validate external authorization-code discovery against an exact configured
   credential resource, issuer realm, scope, and DPoP capability.
 - Verify signed, DPoP-bound authorization-server access tokens for the configured

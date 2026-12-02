@@ -11,7 +11,7 @@ interface WalletRepository {
 }
 
 type OfferRecord = StoredWalletOffer & {id: string}
-type NonceRecord = {id: string; expiresAt: number}
+type ReplayRecord = {id: string; expiresAt: number}
 const opaqueReference = /^[A-Za-z0-9_-]{43}$/u
 
 /** Persists opaque grants in the host's transactional repository. */
@@ -29,11 +29,11 @@ export function createTransactionalWalletOfferStore(options: Readonly<{
   const transact = options.repository.runTransaction.bind(options.repository)
   const now = options.now ?? Date.now
   const readOffer = (records: WalletRecords, id: string) => records.get<OfferRecord>(collection, id)
-  const key = (type: 'offer' | 'nonce', reference: string) => {
+  const key = (type: 'offer' | 'nonce' | 'external-grant', reference: string) => {
     if (!opaqueReference.test(reference)) throw new TypeError('Invalid wallet storage reference')
     return type + '_' + reference
   }
-  async function write(records: WalletRecords, ...entries: (OfferRecord | NonceRecord)[]) {
+  async function write(records: WalletRecords, ...entries: (OfferRecord | ReplayRecord)[]) {
     if (!await records.put(collection, entries)) throw new Error('Wallet storage write failed')
   }
 
@@ -69,11 +69,23 @@ export function createTransactionalWalletOfferStore(options: Readonly<{
       const nonceId = key('nonce', nonceDigest)
       return transact(async records => {
         const current = await readOffer(records, id)
-        const nonce = await records.get<NonceRecord>(collection, nonceId)
+        const nonce = await records.get<ReplayRecord>(collection, nonceId)
         const time = now()
         if (!current || current.state !== 'authorized' || current.revision !== revision
           || current.expiresAt <= time || nonceExpiresAt <= time || nonce) return false
         await write(records, {...current, state: 'used', revision: revision + 1}, {id: nonceId, expiresAt: nonceExpiresAt})
+        return true
+      })
+    },
+    async consumeExternalForIssuance({grantDigest, grantExpiresAt, nonceDigest, nonceExpiresAt}) {
+      const grantId = key('external-grant', grantDigest)
+      const nonceId = key('nonce', nonceDigest)
+      return transact(async records => {
+        const grant = await records.get<ReplayRecord>(collection, grantId)
+        const nonce = await records.get<ReplayRecord>(collection, nonceId)
+        const time = now()
+        if (grant || nonce || grantExpiresAt <= time || nonceExpiresAt <= time) return false
+        await write(records, {id: grantId, expiresAt: grantExpiresAt}, {id: nonceId, expiresAt: nonceExpiresAt})
         return true
       })
     },
