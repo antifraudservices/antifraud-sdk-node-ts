@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Validate external authorization-code discovery against an exact configured
+  credential resource, issuer realm, scope, and DPoP capability.
+
 ## 0.4.2 - 2026-12-02
 
 - Require a configured HTTPS origin for EUDI Wallet presentation requests and
