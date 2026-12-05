@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Allow explicit ES384, Ed25519, ML-DSA-44 and ML-DSA-65 holder proofs for SD-JWT VC configurations, and verify key-binding presentations using the enrolled public key.
+
 ## 0.4.3 - 2026-12-02
 
 - Bind a trusted EUDI verifier's SD-JWT response to the expected credential
