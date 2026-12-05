@@ -1,6 +1,6 @@
 // Flow contract: reuse shared test fixtures and canonical types; do not introduce duplicated literals.
 import assert from 'node:assert/strict'
-import {createHash, randomUUID} from 'node:crypto'
+import {createHash, generateKeyPairSync, randomUUID, sign} from 'node:crypto'
 import test from 'node:test'
 import {exportJWK, generateKeyPair, SignJWT} from 'jose'
 import {toJwkThumbprintSha256Urn} from 'antifraud-data-utils-ts/jwk-thumbprints'
@@ -122,6 +122,31 @@ test('binds a verified SD-JWT response to the expected credential, enrolled key 
       outcome: 'denied', reason: 'UnexpectedPresentation',
     })
   }
+})
+
+test('binds an SD-JWT presentation to an enrolled ML-DSA-65 holder', async () => {
+  const issuerKey = await generateKeyPair('ES384')
+  const holder = generateKeyPairSync('ml-dsa-65')
+  const jwk = holder.publicKey.export({format: 'jwk'})
+  const expected = {
+    queryId: 'workforce', issuer: 'https://issuer.example', vct: 'https://issuer.example/types/qualification',
+    holderThumbprint: toJwkThumbprintSha256Urn(jwk), clientId: 'x509_san_dns:verifier.example', nonce: randomUUID(),
+  }
+  const issued = await new SignJWT({vct: expected.vct, cnf: {jwk}})
+    .setProtectedHeader({alg: 'ES384', typ: 'dc+sd-jwt'}).setIssuer(expected.issuer).sign(issuerKey.privateKey)
+  const sdJwt = `${issued}~`
+  const encode = input => Buffer.from(JSON.stringify(input)).toString('base64url')
+  const protectedHeader = encode({alg: 'ML-DSA-65', typ: 'kb+jwt'})
+  const payload = encode({aud: expected.clientId, iat: Math.floor(Date.now() / 1000), nonce: expected.nonce,
+    sd_hash: createHash('sha256').update(sdJwt).digest('base64url')})
+  const message = `${protectedHeader}.${payload}`
+  const signature = sign(null, Buffer.from(message), holder.privateKey).toString('base64url')
+  const token = `${sdJwt}${message}.${signature}`
+  const client = new EudiVerifierClient({baseUrl: 'https://verifier.example',
+    fetch: async () => jsonResponse(200, {vp_token: {workforce: [token]}})})
+  assert.deepEqual(await client.getBoundSdJwtResult('opaque-transaction', expected), {outcome: 'verified'})
+  assert.deepEqual(await client.getBoundSdJwtResult('opaque-transaction', {...expected, nonce: randomUUID()}),
+    {outcome: 'denied', reason: 'UnexpectedPresentation'})
 })
 
 test('preserves the official EUDI Verifier pending, unknown, response code and wallet denial states', async () => {

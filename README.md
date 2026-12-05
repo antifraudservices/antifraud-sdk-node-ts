@@ -45,6 +45,13 @@ endpoints on the configured authorization-server origin and inside its
 issuer path. The advertised JWKS URL must match the configured value.
 [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414) · [RFC 9449](https://www.rfc-editor.org/rfc/rfc9449) · [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728)
 
+SD-JWT VC configurations can opt in to holder proof algorithms through the
+`holderProofAlgorithms` setting. It supports `ES256`, `ES384`, `Ed25519`,
+`ML-DSA-44`, and `ML-DSA-65`. The issuer advertises and verifies the same
+allowlist. The default and the ISO mdoc profile use `ES256`. The holder proof
+settings are independent of the issuer signing key, DPoP policy, and the
+algorithms supported by external wallets and verifiers.
+
 `createCredentialAuthorizationCodeVerifier` validates RFC 9068 access tokens
 against the pinned authorization server and its JWKS. It also checks the
 requested issuance endpoint, scope, DPoP signature and sender binding. Supply

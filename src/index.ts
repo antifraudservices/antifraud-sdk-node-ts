@@ -11,3 +11,5 @@ export * from './preauthorized-wallet-offers.js'
 export * from './transactional-wallet-offer-store.js'
 export * from './reviewed-mdoc-wallet-issuer.js'
 export * from './credential-authorization-code-verifier.js'
+
+export {walletHolderProofAlgorithms, type WalletHolderProofAlgorithm} from './wallet-holder-signature.js'

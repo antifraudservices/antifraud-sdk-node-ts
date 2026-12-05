@@ -8,15 +8,21 @@ import {
 import {validateCredentialAuthorizationCodeDiscovery} from './credential-authorization-code-metadata.js'
 import {parseOpenIdIssuerUrl} from './openid-issuer-url.js'
 import {verifyWalletProof} from './openid4vci-holder-proof.js'
+import {isWalletHolderProofAlgorithm, type WalletHolderProofAlgorithm} from './wallet-holder-signature.js'
 import {
   createPreAuthorizedWalletOffers, preAuthorizedCodeGrantType,
   type PreAuthorizedWalletOfferOptions, type WalletIssuanceCommand,
 } from './preauthorized-wallet-offers.js'
 
 type CredentialConfiguration = Readonly<{scope?: string} & (
-  | {format: 'dc+sd-jwt'; vct: string}
+  | {format: 'dc+sd-jwt'; vct: string; holderProofAlgorithms?: readonly WalletHolderProofAlgorithm[]}
+
   | {format: 'mso_mdoc'; doctype: string}
 )>
+
+function holderProofAlgorithms(configuration: CredentialConfiguration): readonly WalletHolderProofAlgorithm[] {
+  return configuration.format === 'dc+sd-jwt' ? configuration.holderProofAlgorithms ?? ['ES256'] : ['ES256']
+}
 
 export type OpenId4VciIssuerOptions = Readonly<PreAuthorizedWalletOfferOptions & {
   credentialConfigurations: Readonly<Record<string, CredentialConfiguration>>
@@ -86,6 +92,12 @@ export function createOpenId4VciIssuer(options: OpenId4VciIssuerOptions) {
   })) {
     throw new TypeError('At least one configured credential is required')
   }
+  const proofAlgorithmsByConfiguration = new Map(configurations.map(([id, configuration]) => {
+    const algorithms = holderProofAlgorithms(configuration)
+    if (!Array.isArray(algorithms) || !algorithms.length || !algorithms.every(isWalletHolderProofAlgorithm)
+      || new Set(algorithms).size !== algorithms.length) throw new TypeError('Invalid holder proof algorithms')
+    return [id, Object.freeze([...algorithms])]
+  }))
   const authorizationCode = options.authorizationCode
   const codeConfigurations = new Set(authorizationCode?.configurationIds)
   const discovery = authorizationCode?.discovery
@@ -130,7 +142,7 @@ export function createOpenId4VciIssuer(options: OpenId4VciIssuerOptions) {
     if (!configuration) return requestError(400, 'invalid_credential_request')
     let proof: ReturnType<typeof verifyWalletProof>
     try {
-      proof = verifyWalletProof(input.proof, credentialIssuer, now())
+      proof = verifyWalletProof(input.proof, credentialIssuer, now(), proofAlgorithmsByConfiguration.get(input.configurationId))
     } catch {
       return requestError(400, 'invalid_proof')
     }
@@ -212,9 +224,14 @@ export function createOpenId4VciIssuer(options: OpenId4VciIssuerOptions) {
           credential_issuer: credentialIssuer, authorization_servers: [credentialIssuer, ...(externalIssuer ? [externalIssuer] : [])],
           credential_endpoint: `${credentialIssuer}/credential`, nonce_endpoint: `${credentialIssuer}/nonce`,
           credential_configurations_supported: Object.fromEntries(configurations
-            .map(([id, configuration]) => [id, {...configuration,
-              cryptographic_binding_methods_supported: [configuration.format === 'mso_mdoc' ? 'cose_key' : 'jwk'],
-              proof_types_supported: {jwt: {proof_signing_alg_values_supported: ['ES256']}}}])),
+            .map(([id, configuration]) => {
+              const metadata = {...configuration}
+              if (metadata.format === 'dc+sd-jwt') delete metadata.holderProofAlgorithms
+              return [id, {...metadata,
+                cryptographic_binding_methods_supported: [configuration.format === 'mso_mdoc' ? 'cose_key' : 'jwk'],
+                proof_types_supported: {jwt: {proof_signing_alg_values_supported: proofAlgorithmsByConfiguration.get(id)}},
+              }]
+            })),
         })
         if (pathname === `/.well-known/oauth-authorization-server${issuerPath}`) return Response.json({
           issuer: credentialIssuer, token_endpoint: `${credentialIssuer}/token`,

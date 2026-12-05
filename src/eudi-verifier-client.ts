@@ -1,7 +1,8 @@
 import {createHash} from 'node:crypto'
-import {decodeJwt, decodeProtectedHeader, importJWK, jwtVerify} from 'jose'
+import {decodeJwt, decodeProtectedHeader} from 'jose'
 import {isJwkThumbprintSha256Urn, toJwkThumbprintSha256Urn} from 'antifraud-data-utils-ts/jwk-thumbprints'
 import {parseOpenIdIssuerUrl} from './openid-issuer-url.js'
+import {verifyWalletHolderSignature, walletHolderProofAlgorithms} from './wallet-holder-signature.js'
 
 export interface PresentationTransaction {
   transaction_id: string
@@ -89,15 +90,17 @@ async function matchesBoundSdJwt(presentations: Record<string, unknown>, expecte
     if (decodeProtectedHeader(issuedJwt).typ !== 'dc+sd-jwt' || issued.iss !== expected.issuer
       || issued.vct !== expected.vct || (issued._sd_alg ?? 'sha-256') !== 'sha-256'
       || !isObject(issued.cnf) || !isObject(issued.cnf.jwk)) return false
-    const {kty, crv, x, y} = issued.cnf.jwk
-    if (Object.keys(issued.cnf.jwk).length !== 4 || kty !== 'EC' || crv !== 'P-256'
-      || typeof x !== 'string' || typeof y !== 'string') return false
-    const jwk = {kty, crv, x, y}
-    if (toJwkThumbprintSha256Urn(jwk) !== expected.holderThumbprint) return false
-    const {payload} = await jwtVerify(token.slice(separator + 1), await importJWK(jwk, 'ES256'), {
-      algorithms: ['ES256'], typ: 'kb+jwt', audience: expected.clientId,
-      requiredClaims: ['aud', 'iat', 'nonce', 'sd_hash'],
-    })
+    const binding = token.slice(separator + 1)
+    const bindingHeader = decodeProtectedHeader(binding)
+    if (bindingHeader.typ !== 'kb+jwt' || bindingHeader.b64 === false || 'crit' in bindingHeader) return false
+    const jwk = verifyWalletHolderSignature(binding, walletHolderProofAlgorithms, bindingHeader, issued.cnf.jwk)
+    if (Object.keys(issued.cnf.jwk).length !== Object.keys(jwk).length
+      || toJwkThumbprintSha256Urn(jwk) !== expected.holderThumbprint) return false
+    const payload = decodeJwt(binding)
+    const now = Math.floor(Date.now() / 1000)
+    if (typeof payload.iat !== 'number' || !Number.isFinite(payload.iat)
+      || (payload.nbf !== undefined && (typeof payload.nbf !== 'number' || payload.nbf > now))
+      || (payload.exp !== undefined && (typeof payload.exp !== 'number' || payload.exp <= now))) return false
     const sdHash = createHash('sha256').update(token.slice(0, separator + 1), 'ascii').digest('base64url')
     return payload.aud === expected.clientId && payload.nonce === expected.nonce && payload.sd_hash === sdHash
   } catch {
