@@ -209,6 +209,9 @@ belongs in Antifraud.
 
 ## Managed wallet and local user presence
 
+[Signing as a registered organization controller](docs/CONTROLLER_SIGNING_CUSTODY.md)
+covers existing wallet access and externally held signing keys.
+
 `NodeManagedWallet` provisions separate ML-DSA-65 actor-signing and ML-KEM-768
 document-at-rest keys. Only public descriptors, managed-signature proofs and
 receipts cross the wallet boundary. `createManagedSigningBff(...)` composes the

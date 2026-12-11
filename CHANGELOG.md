@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Document how registered organization controllers sign from managed wallets or externally held keys.
+
 ## 0.5.0 - 2026-12-05
 
 - Allow explicit ES384, Ed25519, ML-DSA-44 and ML-DSA-65 holder proofs for SD-JWT VC configurations, and verify key-binding presentations using the enrolled public key.
