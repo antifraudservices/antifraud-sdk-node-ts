@@ -33,7 +33,7 @@
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --test test/*.test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test:gateway:local": "npm run build && node --test --test-concurrency=1 test/gateway-clearing-house.live.mjs"
+    "test:gateway:local": "npm run build && node --test --test-concurrency=1 test/gateway-clearing-house.live.mjs test/gateway-booking.live.mjs"
   },
   "engines": {
     "node": ">=24.0.0"
@@ -51,7 +51,7 @@
   },
   "dependencies": {
     "@owf/mdoc": "0.10.0",
-    "antifraud-data-utils-ts": "0.4.0",
+    "antifraud-data-utils-ts": "0.7.0",
     "antifraud-sdk-core-ts": "0.1.5",
     "jose": "4.15.9",
     "oauth4webapi": "3.8.9"

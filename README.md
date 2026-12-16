@@ -187,6 +187,25 @@ high-level SDK through real local HTTP and cryptographic verification, including
 replay, revoked-credential and policy denials. Its memory-state proof does not
 represent a Fabric or production deployment.
 
+## Service booking decisions
+
+A BFF calls `decideServiceBooking({bookingReference, slotReference,
+expectedRevision, action})` with the identifiers and revision last read from
+the provider. The Gateway resolves the organization and the participant's
+authorization from the authenticated session. A successful receipt contains
+the committed booking reference, slot reference, revision and status. The
+client rejects a receipt for a different booking, slot, revision or outcome.
+
+An exact retry can return the same receipt. A
+`GatewayProtectedRequestError` with status `409` means the BFF must refresh the
+provider's booking before submitting a new decision. A revoked grant returns
+`403`. The client uses the same protected HTTPS transport and explicit
+loopback test profile as the other authenticated operations.
+
+The local Gateway test exercises the signed request, receipt, retry,
+revocation and committed slot state through real HTTP. It injects the synthetic
+session authority and a memory repository.
+
 ## Node signing keys for synthetic examples
 
 The explicit `antifraud-sdk-node-ts/examples/deterministic-signing-key` subpath

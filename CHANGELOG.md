@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Submit an authenticated service booking decision and return the exact booking, slot, revision and status committed by the Gateway.
+
 - Document how registered organization controllers sign from managed wallets or externally held keys.
 
 ## 0.5.0 - 2026-12-05
