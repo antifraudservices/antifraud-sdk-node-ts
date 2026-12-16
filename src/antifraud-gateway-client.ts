@@ -17,14 +17,35 @@ import {
   buildSha3_384EvidenceContentIdFromDigest,
 } from 'antifraud-data-utils-ts'
 import { createHash } from 'node:crypto'
+import {
+  getBookingDecisionPolicy, type BookingDecision, type BookingDecisionSelection, type BookingStatus,
+} from 'antifraud-data-utils-ts/booking-transitions'
 
 export type GatewayClientOptions = Readonly<{
   baseUrl: string
   bearerCredential(): Promise<string>
   fetch?: typeof globalThis.fetch
-  /** Verification HTTP is permitted only for explicit loopback tests under NODE_ENV=test. */
+  /** Protected HTTP is permitted only for explicit loopback tests under NODE_ENV=test. */
   allowLocalTestEndpoint?: boolean
 }>
+
+export type ServiceBookingDecision = BookingDecisionSelection & Readonly<{
+  bookingReference: string
+  action: BookingDecision
+}>
+
+export type ServiceBookingDecisionReceipt = Readonly<{
+  bookingReference: string
+  slotReference: string
+  revision: number
+  status: BookingStatus
+}>
+
+export class GatewayProtectedRequestError extends Error {
+  constructor(operation: 'verification' | 'booking decision', readonly status: number) {
+    super(`Gateway ${operation} failed with HTTP ${status}.`)
+  }
+}
 
 export type IdentityEvidenceGatewayRequest = Readonly<{
   operationId: string
@@ -177,12 +198,38 @@ export class AntifraudGatewayClient {
 
   async verifyCredentialPresentation(input: CredentialPresentationSubmission): Promise<CredentialPresentationVerificationResult> {
     validatePresentationSubmission(input)
-    return parsePresentationReceipt(await this.#verificationRequest('/v1/clearing-house/presentations/verify', input), input)
+    return parsePresentationReceipt(await this.#protectedJsonRequest('/v1/clearing-house/presentations/verify', input), input)
   }
 
   async verifyGaiaXPresentation(input: GaiaXComplianceSubmission): Promise<GaiaXComplianceVerificationSummary> {
     validateGaiaXSubmission(input)
-    return parseGaiaXSummary(await this.#verificationRequest('/v1/clearing-house/gaia-x/verify', input), input)
+    return parseGaiaXSummary(await this.#protectedJsonRequest('/v1/clearing-house/gaia-x/verify', input), input)
+  }
+
+  async decideServiceBooking(input: ServiceBookingDecision): Promise<ServiceBookingDecisionReceipt> {
+    const opaqueReference = /^[^\s\p{Cc}]{1,256}$/u
+    if (!input || typeof input !== 'object'
+      || Object.keys(input).some(key => !['bookingReference', 'slotReference', 'expectedRevision', 'action'].includes(key))) {
+      throw new TypeError('Invalid booking decision.')
+    }
+    const {bookingReference, slotReference, expectedRevision, action} = input
+    const policy = getBookingDecisionPolicy('provider', action) ?? getBookingDecisionPolicy('recipient', action)
+    if (typeof bookingReference !== 'string' || !opaqueReference.test(bookingReference)
+      || typeof slotReference !== 'string' || !opaqueReference.test(slotReference)
+      || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 || expectedRevision === Number.MAX_SAFE_INTEGER
+      || !policy) {
+      throw new TypeError('Invalid booking decision.')
+    }
+
+    const result = await this.#protectedJsonRequest('/v1/service-bookings/decisions',
+      {bookingReference, slotReference, expectedRevision, action}, 'booking decision')
+    const revision = expectedRevision + 1
+    const status = policy.to
+    if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('Invalid booking decision receipt.')
+    const receipt = result as Partial<ServiceBookingDecisionReceipt>
+    if (receipt.bookingReference !== bookingReference || receipt.slotReference !== slotReference
+      || receipt.revision !== revision || receipt.status !== status) throw new Error('Invalid booking decision receipt.')
+    return {bookingReference, slotReference, revision, status}
   }
 
   async recordIdentityEvidence(input: IdentityEvidenceGatewayRequest): Promise<Readonly<{
@@ -360,20 +407,22 @@ export class AntifraudGatewayClient {
     return this.#request(`/v1/social/publications/${encodeURIComponent(normalizedId)}`, 'GET')
   }
 
-  async #verificationRequest(path: string, body: object): Promise<unknown> {
+  async #protectedJsonRequest(
+    path: string, body: object, operation: 'verification' | 'booking decision' = 'verification',
+  ): Promise<unknown> {
     const endpoint = new URL(`${this.#baseUrl}${path}`)
     const localTest = this.#allowLocalTestEndpoint && process.env.NODE_ENV === 'test'
       && endpoint.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(endpoint.hostname)
-    if ((!localTest && endpoint.protocol !== 'https:') || endpoint.username || endpoint.password || endpoint.hash) {
-      throw new Error('Gateway verification requires an HTTPS endpoint or an explicit loopback test.')
+    if ((!localTest && endpoint.protocol !== 'https:') || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+      throw new Error(`Gateway ${operation} requires an HTTPS endpoint or an explicit loopback test.`)
     }
     const response = await this.#authorizedFetch(path, 'POST', body, true)
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined)
-      throw new Error(`Gateway verification failed with HTTP ${response.status}.`)
+      throw new GatewayProtectedRequestError(operation, response.status)
     }
     try {return await response.json()}
-    catch {throw new Error('The gateway verification response is invalid.')}
+    catch {throw new Error(`The gateway ${operation} response is invalid.`)}
   }
 
   async #post<T>(path: string, body: object): Promise<T> {
@@ -396,15 +445,15 @@ export class AntifraudGatewayClient {
     path: string,
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     body?: object,
-    verification = false,
+    protectedRequest = false,
   ): Promise<Response> {
     const bearerCredential = (await this.#bearerCredential()).trim()
     if (!bearerCredential) throw new TypeError('A bearer credential is required.')
     return this.#fetch(`${this.#baseUrl}${path}`, {
       method,
-      ...(verification ? {redirect: 'error' as const, signal: AbortSignal.timeout(20_000)} : {}),
+      ...(protectedRequest ? {redirect: 'error' as const, signal: AbortSignal.timeout(20_000)} : {}),
       headers: {
-        ...(verification ? {accept: 'application/json'} : {}),
+        ...(protectedRequest ? {accept: 'application/json'} : {}),
         authorization: `Bearer ${bearerCredential}`,
         ...(body ? { 'content-type': 'application/json' } : {}),
       },
