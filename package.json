@@ -10,6 +10,18 @@
       "types": "./dist/mdoc-credential-signer.d.ts",
       "default": "./dist/mdoc-credential-signer.js"
     },
+    "./fulfillment-approval-browser": {
+      "types": "./dist/fulfillment-approval-browser.d.ts",
+      "default": "./dist/fulfillment-approval-browser.js"
+    },
+    "./invoice-issuance-browser": {
+      "types": "./dist/invoice-issuance-browser.d.ts",
+      "default": "./dist/invoice-issuance-browser.js"
+    },
+    "./document-section-browser": {
+      "types": "./dist/document-section-browser.d.ts",
+      "default": "./dist/document-section-browser.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
@@ -54,6 +66,7 @@
     "antifraud-data-utils-ts": "0.7.0",
     "antifraud-sdk-core-ts": "0.1.5",
     "jose": "4.15.9",
-    "oauth4webapi": "3.8.9"
+    "oauth4webapi": "3.8.9",
+    "saxes": "6.0.0"
   }
 }

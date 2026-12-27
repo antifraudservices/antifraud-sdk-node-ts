@@ -1,0 +1,93 @@
+// Flow contract: the same-origin portal files and lists governed originals through the authenticated SDK, then releases only bytes matching the selected version. The session owns provider choices and the browser cannot supply organization authority.
+import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
+import test from 'node:test'
+import {buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
+import * as sdk from '../dist/index.js'
+
+const portal = 'https://portal.example'
+const gateway = 'https://gateway.example'
+const root = '/v1/document-index/sections'
+const api = portal + '/api/documents/sections'
+const pdf = Buffer.from('%PDF-1.4\nAn original agreement\n%%EOF\n')
+const artifactId = buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').update(pdf).digest())
+const documentReference = 'agreement:example'
+const entryId = createHash('sha256').update(JSON.stringify([documentReference, artifactId])).digest('hex')
+const classification = 'https://schema.org/DigitalDocument'
+const entry = {entryId, artifactId, documentReference, classification, origin: 'uploaded', mediaType: 'application/pdf',
+  indexedAt: '2026-12-26T20:00:00.000Z'}
+
+test('serves the catalog, an exact upload and link, and a digest-verified private download', async () => {
+  let calls = 0
+  let replaced = false
+  const handler = sdk.createDocumentSectionRoute({
+    portalOrigin: portal, gatewayEndpoint: gateway,
+    resolveSession: async cookie => cookie === 'session=holder'
+      ? {gatewayAccessToken: 'holder-token', documentProviders: [{reference: 'provider:one', label: 'Approved provider'}]} : undefined,
+    fetch: async (input, init) => {
+      calls++
+      const url = new URL(input)
+      assert.equal(url.origin, gateway)
+      assert.equal(init.redirect, 'error')
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer holder-token')
+      if (url.pathname === root) return Response.json({sections: [
+        {id: 'agreements', classifications: [{id: classification, mediaTypes: ['application/pdf']}], read: true, write: true, tenant: 'private'},
+      ]})
+      if (url.pathname === root + '/agreements/uploads') {
+        const {attachment, document} = JSON.parse(init.body)
+        assert.deepEqual(Buffer.from(attachment.data.base64, 'base64url'), pdf)
+        assert.equal(document.documents[0].id, documentReference)
+        assert.equal(document.documents[0].additionalType, classification)
+        return Response.json({...entry, privateValue: 'private'}, {status: 201})
+      }
+      if (url.pathname === root + '/agreements/links') {
+        assert.deepEqual(JSON.parse(init.body), {providerReference: 'provider:one', providerDocumentReference: 'file:one',
+          classification, documentReference})
+        return Response.json({...entry, origin: 'linked'}, {status: 201})
+      }
+      if (url.pathname === root + '/agreements') {
+        assert.equal(url.searchParams.get('cursor'), 'a'.repeat(64))
+        return Response.json({entries: [entry]})
+      }
+      assert.equal(url.pathname, root + '/agreements/' + entryId + '/file')
+      const original = replaced ? Buffer.alloc(pdf.length, 42) : pdf
+      return new Response(original, {headers: {'content-type': 'application/pdf', 'content-length': String(original.length),
+        'content-disposition': 'attachment; filename="agreement.pdf"'}})
+    },
+  })
+  const get = (query = '', headers = {}) => handler(new Request(api + query, {headers: {
+    cookie: 'session=holder', 'sec-fetch-site': 'same-origin', ...headers,
+  }}))
+  const post = (body, headers = {}, query = '?section=agreements') => handler(new Request(api + query, {
+    method: 'POST', headers: {cookie: 'session=holder', origin: portal, ...headers}, body,
+  }))
+  assert.equal((await get('', {'sec-fetch-site': 'cross-site'})).status, 403)
+  assert.equal((await get('', {cookie: ''})).status, 401)
+  assert.equal((await get('?section=agreements&tenant=outside')).status, 400)
+  const link = {classification, documentReference, providerReference: 'provider:one', providerDocumentReference: 'file:one'}
+  const json = {'content-type': 'application/json'}
+  assert.equal((await post(JSON.stringify({...link, actor: 'outside'}), json)).status, 400)
+  assert.equal((await post(JSON.stringify({...link, providerReference: 'provider:foreign'}), json)).status, 403)
+  assert.equal(calls, 0)
+  const catalog = await (await get()).json()
+  assert.deepEqual(catalog.providers, [{reference: 'provider:one', label: 'Approved provider'}])
+  assert.equal('tenant' in catalog.sections[0], false)
+  const headers = {'content-type': 'application/pdf', 'x-document-reference': documentReference,
+    'x-document-classification': classification}
+  const uploaded = await post(pdf, headers)
+  assert.equal(uploaded.status, 201)
+  assert.deepEqual(await uploaded.json(), {entry})
+  assert.equal((await post('Not a PDF', headers)).status, 415)
+  const savedLink = await post(JSON.stringify(link), json)
+  assert.equal(savedLink.status, 201)
+  assert.equal((await savedLink.json()).entry.origin, 'linked')
+  assert.deepEqual(await (await get('?section=agreements&cursor=' + 'a'.repeat(64))).json(), {entries: [entry]})
+  const download = '?section=agreements&entry=' + entryId + '&version=' + artifactId
+  const recovered = await get(download)
+  assert.equal(recovered.status, 200)
+  assert.equal(recovered.headers.get('cache-control'), 'no-store')
+  assert.equal(recovered.headers.get('content-disposition'), 'attachment; filename="agreement.pdf"')
+  assert.deepEqual(Buffer.from(await recovered.arrayBuffer()), pdf)
+  replaced = true
+  assert.equal((await get(download)).status, 502)
+})

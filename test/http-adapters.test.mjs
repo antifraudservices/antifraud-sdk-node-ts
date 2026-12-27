@@ -1,4 +1,4 @@
-// Flow contract: reuse shared test fixtures and canonical types; do not introduce duplicated literals.
+// Flow contract: authenticate through the Node adapters and verify original confidential document bytes against the content identifier before delivering them to callers. A disclosure verification receipt is bound to the requested original and current recipient connection.
 import assert from 'node:assert/strict'
 import {createHash, generateKeyPairSync, randomUUID, sign} from 'node:crypto'
 import test from 'node:test'
@@ -382,6 +382,8 @@ test('reads and mutates controller administration without caller-owned organizat
 test('stores and retrieves a confidential DIDComm attachment through the gateway', async () => {
   const requests = []
   const pdfBytes = Buffer.from('%PDF-1.4\n%%EOF\n')
+  let contentId
+  let returnedBytes = pdfBytes
   const client = new AntifraudGatewayClient({
     baseUrl: 'https://gateway.example',
     bearerCredential: async () => 'artifact-bearer',
@@ -389,9 +391,9 @@ test('stores and retrieves a confidential DIDComm attachment through the gateway
       requests.push({url: String(url), init})
       if (init?.method === 'POST') return jsonResponse(201, {
         document: {jsonapi: {version: '1.1'}, data: []},
-        artifact: {artifactId: 'zCanonicalCid', objectName: 'opaque', byteCount: pdfBytes.byteLength},
+        artifact: {artifactId: contentId, objectName: 'opaque', byteCount: pdfBytes.byteLength},
       })
-      return new Response(pdfBytes, {
+      return new Response(returnedBytes, {
         status: 200,
         headers: {
           'content-type': 'application/pdf',
@@ -409,19 +411,26 @@ test('stores and retrieves a confidential DIDComm attachment through the gateway
     manifest: {id: 'manifest:one', name: 'Evidence set', additionalType: 'evidence-set', version: '1'},
     document: {id: 'document:one', name: 'Synthetic PDF', additionalType: 'identity-evidence', version: '1'},
   })
+  contentId = upload.document.documents[0].attachment.contentId
   const stored = await client.storeConfidentialArtifact(upload)
-  assert.equal(stored.artifact.artifactId, 'zCanonicalCid')
+  assert.equal(stored.artifact.artifactId, contentId)
   assert.match(upload.document.documents[0].attachment.contentId, /^z/)
   assert.equal(upload.attachment.byte_count, pdfBytes.byteLength)
 
-  const retrieved = await client.readConfidentialArtifact('zCanonicalCid')
+  const retrieved = await client.readConfidentialArtifact(contentId)
   assert.equal(retrieved.mediaType, 'application/pdf')
   assert.equal(retrieved.fileName, 'synthetic.pdf')
   assert.deepEqual(Buffer.from(retrieved.bytes), pdfBytes)
   assert.deepEqual(requests.map(request => [request.init?.method ?? 'GET', request.url]), [
     ['POST', 'https://gateway.example/v1/confidential-artifacts'],
-    ['GET', 'https://gateway.example/v1/confidential-artifacts/zCanonicalCid'],
+    ['GET', `https://gateway.example/v1/confidential-artifacts/${contentId}`],
   ])
+  returnedBytes = Buffer.from(pdfBytes)
+  returnedBytes[5] = 0x39
+  await assert.rejects(client.readConfidentialArtifact(contentId), /content id|content identifier|digest/i)
+  const requestCount = requests.length
+  await assert.rejects(client.readConfidentialArtifact('unbound-identifier'), /content id|content identifier|CID/i)
+  assert.equal(requests.length, requestCount)
 })
 
 test('records and reloads a signed social publication through the authoritative Gateway', async () => {
@@ -508,4 +517,123 @@ test('prepares a wallet offer using only an authenticated opaque authorization r
   const neighboringTenant = new AuthoritativeCredentialProviderClient({baseUrl: issuer, bearerCredential: async () => secret,
     fetch: async () => Response.json({offerUri: offerUri.replace('synthetic-tenant', 'neighbor-tenant'), transactionCode}, {status: 201})})
   await assert.rejects(neighboringTenant.requestWalletCredentialOffer(reference), /trusted issuer/)
+})
+
+test('creates, discovers, verifies and revokes an exact disclosure with separate credentials', async () => {
+  const bytes = Buffer.from('the authorized original')
+  const artifactId = prepareConfidentialArtifactUpload({
+    bytes, fileName: 'invoice.pdf', mediaType: 'application/pdf', attachmentId: 'attachment:x',
+    manifest: {id: 'manifest:x', name: 'Evidence', additionalType: 'evidence-set', version: '1'},
+    document: {id: 'document:x', name: 'Invoice', additionalType: 'invoice', version: '1'},
+  }).document.documents[0].attachment.contentId
+  const entry = {id: randomUUID(), artifactId, sourceOrganizationReference: 'org:source', expiresAt: 4_000_000_000_000}
+  const command = {artifactId, recipientReference: 'connection:accounting', expiresAt: entry.expiresAt}
+  let returned = bytes
+  const requests = []
+  const fetch = async (url, init) => {
+    assert.equal(init.redirect, 'error')
+    requests.push([init.method, new URL(url).pathname, init.headers.authorization])
+    if (init.method === 'POST') {
+      assert.deepEqual(JSON.parse(init.body), command)
+      return jsonResponse(201, entry)
+    }
+    if (init.method === 'DELETE') return new Response(null, {status: 204})
+    if (url.endsWith('/file')) return new Response(returned, {headers: {'content-type': 'application/pdf'}})
+    return jsonResponse(200, {items: [entry]})
+  }
+  const client = bearer => new AntifraudGatewayClient({
+    baseUrl: 'https://gateway.example', bearerCredential: async () => bearer, fetch,
+  })
+  const source = client('source')
+  const recipient = client('recipient')
+  assert.deepEqual(await source.createDocumentDisclosure(command), entry)
+  assert.deepEqual(await recipient.listDocumentDisclosures(), [entry])
+  const original = await recipient.readDisclosedArtifact(entry)
+  assert.deepEqual(Buffer.from(original.bytes), bytes)
+  returned = Buffer.from(bytes)
+  returned[0] = 0x41
+  await assert.rejects(recipient.readDisclosedArtifact(entry), /content identifier|content id|digest/i)
+  await source.revokeDocumentDisclosure(entry.id)
+  const before = requests.length
+  await assert.rejects(source.revokeDocumentDisclosure('../invalid'))
+  await assert.rejects(source.createDocumentDisclosure({...command, tenantId: 'caller-supplied'}))
+  assert.equal(requests.length, before)
+  assert.deepEqual(requests, [
+    ['POST', '/v1/document-disclosures', 'Bearer source'],
+    ['GET', '/v1/document-disclosures', 'Bearer recipient'],
+    ['GET', `/v1/document-disclosures/${entry.id}/file`, 'Bearer recipient'],
+    ['GET', `/v1/document-disclosures/${entry.id}/file`, 'Bearer recipient'],
+    ['DELETE', `/v1/document-disclosures/${entry.id}`, 'Bearer source'],
+  ])
+})
+
+test('registers exact provider references without transmitting URLs or connection authority', async () => {
+  const artifactId = prepareConfidentialArtifactUpload({
+    bytes: Buffer.from('synthetic linked file'), fileName: 'invoice.pdf', mediaType: 'application/pdf', attachmentId: 'attachment:linked',
+    manifest: {id: 'manifest:linked', name: 'Evidence', additionalType: 'evidence-set', version: '1'},
+    document: {id: 'document:linked', name: 'Invoice', additionalType: 'invoice', version: '1'},
+  }).document.documents[0].attachment.contentId
+  const command = {artifactId, providerReference: 'provider:accounting', documentReference: 'document:invoice-014'}
+  let calls = 0
+  const client = new AntifraudGatewayClient({
+    baseUrl: 'https://gateway.example', bearerCredential: async () => 'source',
+    fetch: async (url, init) => {
+      calls++
+      assert.equal(url, 'https://gateway.example/v1/linked-documents')
+      assert.equal(init.redirect, 'error')
+      assert.equal(init.headers.authorization, 'Bearer source')
+      assert.deepEqual(JSON.parse(init.body), command)
+      return jsonResponse(201, {artifactId, mediaType: 'application/pdf', fileName: 'invoice.pdf'})
+    },
+  })
+  assert.deepEqual(await client.registerLinkedDocument(command), {artifactId, mediaType: 'application/pdf', fileName: 'invoice.pdf'})
+  await assert.rejects(client.registerLinkedDocument({...command, providerUrl: 'https://example.invalid/file'}))
+  await assert.rejects(client.registerLinkedDocument({...command, documentReference: 'https://example.invalid/file'}))
+  assert.equal(calls, 1)
+})
+
+test('reads only a proof receipt for the requested disclosure and exact invoice original', async () => {
+  const digest = value => 'urn:example:' + value
+  const contentId = value => prepareConfidentialArtifactUpload({
+    bytes: Buffer.from(value), fileName: 'invoice.pdf', mediaType: 'application/pdf', attachmentId: 'attachment:invoice',
+    manifest: {id: digest('manifest'), name: 'Evidence', additionalType: 'evidence-set', version: '1'},
+    document: {id: digest('document'), name: 'Invoice', additionalType: 'invoice', version: '1'},
+  }).document.documents[0].attachment.contentId
+  const entry = {id: randomUUID(), artifactId: contentId('original')}
+  const manifestVersion = contentId('manifest version')
+  const verified = {status: 'verified', artifactId: entry.artifactId, manifestVersion}
+  let payload = verified
+  let status = 200
+  const sdk = new AntifraudGatewayClient({
+    baseUrl: 'https://gateway.example', bearerCredential: async () => 'recipient',
+    fetch: async (url, init) => {
+      assert.equal(new URL(url).pathname, `/v1/document-disclosures/${entry.id}/verification`)
+      assert.equal(init.method, 'GET')
+      assert.equal(init.headers.authorization, 'Bearer recipient')
+      assert.equal(init.redirect, 'error')
+      return Response.json(payload, {status})
+    },
+  })
+  assert.deepEqual(await sdk.checkDisclosedInvoiceProof(entry), verified)
+  payload = {...verified, acceptedFulfillmentOriginals: 1}
+  assert.deepEqual(await sdk.checkDisclosedInvoiceProof(entry), payload)
+  for (const state of ['no-proof', 'unavailable', 'verification-failed']) {
+    payload = {status: state, artifactId: entry.artifactId}
+    assert.deepEqual(await sdk.checkDisclosedInvoiceProof(entry), payload)
+  }
+  for (const value of [
+    {...verified, artifactId: contentId('other')},
+    {...verified, manifestVersion: 'invented'},
+    {...verified, status: 'valid'},
+    {...verified, status: 'no-proof'},
+    {...verified, issuerReference: 'private'},
+    {...verified, acceptedFulfillmentOriginals: -1},
+    {...verified, acceptedFulfillmentOriginals: '1'},
+    {...verified, acceptedFulfillmentOriginals: 63},
+  ]) {
+    payload = value
+    await assert.rejects(sdk.checkDisclosedInvoiceProof(entry), /invoice proof receipt/)
+  }
+  status = 404
+  await assert.rejects(sdk.checkDisclosedInvoiceProof(entry), {status})
 })
