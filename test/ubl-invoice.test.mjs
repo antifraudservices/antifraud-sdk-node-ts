@@ -1,0 +1,46 @@
+// Flow contract: derive the exact supported accounting fields from the retained UBL Invoice original. Reject ambiguous namespaces, conflicting values, unsafe XML and unhandled commercial adjustments before creating an ERP draft.
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {readUblInvoiceForDraft} from '../dist/index.js'
+
+const invoice = `<?xml version="1.0" encoding="UTF-8"?>
+<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+ xmlns:x="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+ xmlns:y="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2">
+ <x:ID>FARM-42</x:ID><x:IssueDate>2026-12-24</x:IssueDate><x:DueDate>2027-01-24</x:DueDate>
+ <x:DocumentCurrencyCode>CAD</x:DocumentCurrencyCode>
+ <y:DespatchDocumentReference><x:ID>DN-8</x:ID></y:DespatchDocumentReference>
+ <y:ReceiptDocumentReference><x:ID>ACCEPT-8</x:ID></y:ReceiptDocumentReference>
+ <y:AccountingSupplierParty><y:Party><y:PartyIdentification><x:ID schemeID="test">SUP-7</x:ID></y:PartyIdentification></y:Party></y:AccountingSupplierParty>
+ <y:LegalMonetaryTotal><x:PayableAmount currencyID="CAD">120.00</x:PayableAmount></y:LegalMonetaryTotal>
+ <y:InvoiceLine><x:ID>1</x:ID><x:InvoicedQuantity unitCode="C62">2</x:InvoicedQuantity>
+ <x:LineExtensionAmount currencyID="CAD">120.00</x:LineExtensionAmount>
+ <y:Item><y:SellersItemIdentification><x:ID>ITEM-A</x:ID></y:SellersItemIdentification></y:Item>
+ <y:Price><x:PriceAmount currencyID="CAD">60.00</x:PriceAmount></y:Price></y:InvoiceLine>
+</Invoice>`
+
+test('reads the UBL namespace paths and preserves decimals and fulfillment references', () => {
+  assert.deepEqual(readUblInvoiceForDraft(Buffer.from(invoice)), {
+    invoiceId: 'FARM-42', issueDate: '2026-12-24', dueDate: '2027-01-24', currency: 'CAD',
+    supplierId: 'SUP-7', supplierIdScheme: 'test', payableAmount: '120.00',
+    despatchReferences: ['DN-8'], receiptReferences: ['ACCEPT-8'],
+    lines: [{lineId: '1', itemId: 'ITEM-A', quantity: '2', unit: 'C62', unitPrice: '60.00', lineAmount: '120.00'}],
+  })
+})
+
+test('rejects ambiguous, unsafe and unsupported projections', () => {
+  for (const broken of [
+    invoice.replace('Invoice-2', 'ForeignInvoice'),
+    invoice.replace('<x:ID>FARM-42</x:ID>', '<x:ID>FARM-42</x:ID><x:ID>INJECTED</x:ID>'),
+    invoice.replace('<x:ID>FARM-42</x:ID>', '<x:ID xmlns:x="urn:unrelated">FARM-42</x:ID>'),
+    invoice.replace('2026-12-24', '2026-02-31'),
+    invoice.replace('<Invoice ', '<!DOCTYPE Invoice SYSTEM "urn:fixture"><Invoice '),
+    invoice.replace('120.00</x:PayableAmount>', '125.00</x:PayableAmount>'),
+    invoice.replace('currencyID="CAD">60.00', 'currencyID="USD">60.00'),
+    invoice.replace('unitCode="C62">2', 'unitCode="C62">2e0'),
+    invoice.replace('</y:Price>', '<x:BaseQuantity>2</x:BaseQuantity></y:Price>'),
+    invoice.replace('<y:LegalMonetaryTotal>', '<y:AllowanceCharge/><y:LegalMonetaryTotal>'),
+    invoice.replace('</Invoice>', '<y:TaxTotal><x:TaxAmount currencyID="CAD">5.00</x:TaxAmount></y:TaxTotal></Invoice>'),
+    invoice.replace('>ITEM-A<', '><x:ID>ITEM-A</x:ID><'),
+  ]) assert.throws(() => readUblInvoiceForDraft(Buffer.from(broken)))
+})

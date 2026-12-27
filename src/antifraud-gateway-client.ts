@@ -12,6 +12,8 @@ import type {
   SocialPublicationDemoRecord,
 } from 'antifraud-data-utils-ts'
 import {
+  assertSha3_384EvidenceContentId,
+  assertSha3_384EvidenceContentIdMatchesDigest,
   buildDidCommInlineBinaryAttachment,
   buildSchemaOrgConfidentialDocumentGraph,
   buildSha3_384EvidenceContentIdFromDigest,
@@ -42,7 +44,7 @@ export type ServiceBookingDecisionReceipt = Readonly<{
 }>
 
 export class GatewayProtectedRequestError extends Error {
-  constructor(operation: 'verification' | 'booking decision', readonly status: number) {
+  constructor(operation: 'verification' | 'booking decision' | 'document disclosure' | 'linked document registration' | 'agreement approval' | 'education booklet' | 'document sections' | 'fulfillment acceptance' | 'invoice issuance', readonly status: number) {
     super(`Gateway ${operation} failed with HTTP ${status}.`)
   }
 }
@@ -73,6 +75,283 @@ export type ConfidentialArtifactGatewayRequest = Readonly<{
   attachment: DidCommInlineBinaryAttachment
   fileName: string
 }>
+
+export type CreateDocumentDisclosure = Readonly<{
+  artifactId: string
+  recipientReference: string
+  expiresAt: number
+}>
+
+export type DocumentDisclosure = Readonly<{
+  id: string
+  artifactId: string
+  sourceOrganizationReference: string
+  expiresAt: number
+}>
+
+export type DisclosedInvoiceProofReceipt = Readonly<{artifactId: string}> & (
+  | Readonly<{status: 'no-proof' | 'unavailable' | 'verification-failed'}>
+  | Readonly<{status: 'verified'; manifestVersion: string; acceptedFulfillmentOriginals?: number}>
+)
+
+type InvoiceReviewDocument = Readonly<{
+  contentId: string
+  documentReference: string
+  mediaType: string
+  role: string
+}>
+
+type InvoiceReviewManifest = Readonly<{
+  issuerReference: string
+  invoiceReference: string
+  documents: readonly InvoiceReviewDocument[]
+}>
+
+export type InvoiceIssuanceReview = Readonly<{
+  requestId: string
+  manifestVersion: string
+  issuerReference: string
+  invoiceReference: string
+  keyId: string
+  payload: Uint8Array
+  originals: readonly (InvoiceReviewDocument & Readonly<{original: Uint8Array}>)[]
+}>
+
+const invoiceIssuancePath = '/v1/document-index/invoice-issuance'
+const maximumInvoiceOriginalBytes = 32 * 1024 * 1024
+
+export type FulfillmentReview = Readonly<{
+  requestId: string
+  contentId: string
+  documentReference: string
+  role: 'receipt' | 'service-acceptance'
+  supplierReference: string
+  receiverReference: string
+  mediaType: 'application/pdf' | 'application/xml'
+  keyId: string
+  original: Uint8Array
+  payload: Uint8Array
+}>
+
+export const fulfillmentRequestShape = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u
+const fulfillmentPath = '/v1/document-index/fulfillment'
+const fulfillmentReference = /^[^\p{Cc}\p{Cs}]{1,180}$/u
+
+export type FulfillmentRequestSummary = Readonly<{
+  requestId: string
+  documentReference: string
+  role: 'receipt' | 'service-acceptance'
+  expiresAt: number
+}>
+
+const issuedDocumentRequest = /^request:[0-9a-f]{64}$/u
+
+export type InvoiceIssuanceRequestSummary = Readonly<{
+  requestId: string
+  invoiceReference: string
+  manifestVersion: string
+  expiresAt: number
+}>
+
+function parseInvoiceIssuanceRequestSummary(value: unknown): InvoiceIssuanceRequestSummary {
+  if (!value || typeof value !== 'object') throw new Error('Invalid Gateway invoice issuance request.')
+  const {requestId, invoiceReference, manifestVersion, expiresAt} = value as Partial<InvoiceIssuanceRequestSummary>
+  if (typeof requestId !== 'string' || !issuedDocumentRequest.test(requestId)
+    || typeof invoiceReference !== 'string' || !fulfillmentReference.test(invoiceReference)
+    || invoiceReference.trim() !== invoiceReference || typeof manifestVersion !== 'string'
+    || typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt < 1) {
+    throw new Error('Invalid Gateway invoice issuance request.')
+  }
+  assertSha3_384EvidenceContentId(manifestVersion)
+  return {requestId, invoiceReference, manifestVersion, expiresAt}
+}
+
+function parseFulfillmentRequestSummary(value: unknown): FulfillmentRequestSummary {
+  if (!value || typeof value !== 'object') throw new Error('Invalid Gateway fulfillment request.')
+  const {requestId, documentReference, role, expiresAt} = value as Partial<FulfillmentRequestSummary>
+  if (typeof requestId !== 'string' || !issuedDocumentRequest.test(requestId)
+    || typeof documentReference !== 'string' || !fulfillmentReference.test(documentReference)
+    || (role !== 'receipt' && role !== 'service-acceptance')
+    || typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt < 1) {
+    throw new Error('Invalid Gateway fulfillment request.')
+  }
+  return {requestId, documentReference, role, expiresAt}
+}
+
+export type AgreementSigningRequest = Readonly<{
+  manifestVersion: string
+  documentContentId: string
+  signing: 'independent' | 'ordered'
+  keyId: string
+  original: Uint8Array
+  payload: Uint8Array
+}>
+
+export type AgreementApprovalReceipt = Readonly<{
+  manifestVersion: string
+  status: 'complete' | 'awaiting-signatures'
+  signedCount: number
+  requiredCount: number
+}>
+
+export type AgreementInvitation = Readonly<{
+  agreementReference: string
+  manifestVersion: string
+  signing: 'independent' | 'ordered'
+  status: 'ready' | 'waiting' | 'signed' | 'complete'
+  signedCount: number
+  requiredCount: number
+}>
+
+const agreementCursor = /^[0-9a-f]{64}$/u
+export type EducationBookletItem = Readonly<{
+  credentialVersion: string
+  qualificationReference: string
+  type: string
+  label?: string
+}>
+
+export type DocumentSectionSummary = Readonly<{
+  id: string
+  classifications: readonly Readonly<{id: string; mediaTypes: readonly string[]}>[]
+  read: boolean
+  write: boolean
+}>
+
+export type SectionDocumentEntry = Readonly<{
+  entryId: string
+  artifactId: string
+  documentReference: string
+  classification: string
+  mediaType: string
+  origin: 'uploaded' | 'linked'
+  indexedAt: string
+}>
+
+const sectionPath = '/v1/document-index/sections'
+export const documentSectionId = /^[a-z][a-z0-9-]{0,63}$/u
+export const documentSectionEntryId = /^[0-9a-f]{64}$/u
+const documentIndexReference = /^[^\s\p{Cc}]{1,256}$/u
+const documentProviderReference = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u
+const documentMediaType = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/u
+
+function parseSectionEntry(value: unknown): SectionDocumentEntry {
+  if (!value || typeof value !== 'object') throw new Error('Invalid Gateway document entry.')
+  const {entryId, artifactId, documentReference, classification, origin, mediaType, indexedAt} = value as Partial<SectionDocumentEntry>
+  if (typeof entryId !== 'string' || !documentSectionEntryId.test(entryId) || typeof artifactId !== 'string'
+    || typeof documentReference !== 'string' || !documentIndexReference.test(documentReference)
+    || typeof classification !== 'string' || !documentIndexReference.test(classification)
+    || (origin !== 'uploaded' && origin !== 'linked') || typeof mediaType !== 'string' || !documentMediaType.test(mediaType)
+    || typeof indexedAt !== 'string' || !Number.isFinite(Date.parse(indexedAt))) throw new Error('Invalid Gateway document entry.')
+  assertSha3_384EvidenceContentId(artifactId)
+  if (createHash('sha256').update(JSON.stringify([documentReference, artifactId])).digest('hex') !== entryId) {
+    throw new Error('The Gateway document entry does not identify this version.')
+  }
+  return {entryId, artifactId, documentReference, classification, origin, mediaType, indexedAt}
+}
+
+function requireSectionId(id: string): void {
+  if (!documentSectionId.test(id)) throw new TypeError('A valid document section is required.')
+}
+
+const educationPath = '/v1/document-index/education-booklets'
+export const educationBookletMediaType = 'application/vnd.antifraud.education-booklet+json'
+const educationTypes = new Set(['degree', 'certificate', 'licence', 'accreditation', 'training'])
+const maximumEducationPackageBytes = 45 * 1024 * 1024
+
+const agreementPath = '/v1/document-index/agreements'
+const agreementRef = /^[^\s\p{Cc}]{1,256}$/u
+const detachedProof = /^[A-Za-z0-9_-]+\.\.[A-Za-z0-9_-]+$/u
+
+function parseAgreementInvitation(value: unknown): AgreementInvitation {
+  if (!value || typeof value !== 'object') throw new Error('Invalid Gateway agreement invitation.')
+  const {agreementReference, manifestVersion, signing, status, signedCount, requiredCount} = value as Partial<AgreementInvitation>
+  if (typeof agreementReference !== 'string' || !agreementRef.test(agreementReference) || typeof manifestVersion !== 'string'
+    || (signing !== 'independent' && signing !== 'ordered')
+    || (status !== 'ready' && status !== 'waiting' && status !== 'signed' && status !== 'complete')
+    || typeof signedCount !== 'number' || !Number.isInteger(signedCount) || signedCount < 0
+    || typeof requiredCount !== 'number' || !Number.isInteger(requiredCount) || requiredCount < 2 || requiredCount > 16
+    || signedCount > requiredCount || (status === 'complete') !== (signedCount === requiredCount)
+    || (status === 'waiting' && signing !== 'ordered') || (status === 'signed' && signedCount < 1)) {
+    throw new Error('Invalid Gateway agreement invitation.')
+  }
+  assertSha3_384EvidenceContentId(manifestVersion)
+  return {agreementReference, manifestVersion, signing, status, signedCount, requiredCount}
+}
+
+function decodeProtectedDocumentBytes(value: unknown, limit: number): Uint8Array {
+  if (typeof value !== 'string' || !value.length || value.length > 4 * Math.ceil(limit / 3)) {
+    throw new Error('Invalid Gateway protected document bytes.')
+  }
+  const bytes = Buffer.from(value, 'base64')
+  if (!bytes.length || bytes.length > limit || bytes.toString('base64') !== value) throw new Error('Invalid Gateway protected document bytes.')
+  return bytes
+}
+
+async function readBoundedProtectedBytes(response: Response, limit: number): Promise<Buffer> {
+  const reader = response.body?.getReader()
+  if (!reader) throw new Error('Invalid Gateway protected document response.')
+  const chunks: Uint8Array[] = []
+  let size = 0
+  try {
+    for (;;) {
+      const part = await reader.read()
+      if (part.done) break
+      size += part.value.byteLength
+      if (size > limit) throw new Error('Invalid Gateway protected document response size.')
+      chunks.push(part.value)
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => undefined)
+    throw error
+  } finally {
+    reader.releaseLock()
+  }
+  return Buffer.concat(chunks, size)
+}
+
+async function readProtectedDocumentJson(response: Response, limit: number): Promise<Record<string, unknown>> {
+  const bytes = await readBoundedProtectedBytes(response, limit)
+  const value: unknown = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes))
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid Gateway protected document response.')
+  return value as Record<string, unknown>
+}
+
+type OriginalArtifact = Readonly<{mediaType: string; fileName: string; bytes: Uint8Array}>
+
+const disclosurePath = '/v1/document-disclosures'
+const disclosureIdentifier = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
+
+function requireDisclosureIdentifier(id: string): void {
+  if (!disclosureIdentifier.test(id)) throw new TypeError('A document disclosure identifier is required.')
+}
+
+function parseDocumentDisclosure(input: unknown): DocumentDisclosure {
+  if (!input || typeof input !== 'object') throw new Error('Invalid Gateway document disclosure response.')
+  const entry = input as Partial<DocumentDisclosure>
+  const {id, artifactId, sourceOrganizationReference, expiresAt} = entry
+  if (typeof id !== 'string' || typeof artifactId !== 'string'
+    || typeof sourceOrganizationReference !== 'string' || !sourceOrganizationReference.trim()
+    || typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt <= 0) {
+    throw new Error('Invalid Gateway document disclosure response.')
+  }
+  requireDisclosureIdentifier(id)
+  assertSha3_384EvidenceContentId(artifactId)
+  return Object.freeze({id, artifactId, sourceOrganizationReference, expiresAt})
+}
+
+async function readVerifiedArtifact(response: Response, artifactId: string, limit?: number): Promise<OriginalArtifact> {
+  const disposition = response.headers.get('content-disposition') ?? ''
+  const fileName = disposition.match(/filename="([^"]+)"/u)?.[1] ?? 'artifact.bin'
+  const bytes = limit === undefined ? new Uint8Array(await response.arrayBuffer())
+    : await readBoundedProtectedBytes(response, limit)
+  const digest = createHash('sha3-384').update(bytes).digest('base64')
+  assertSha3_384EvidenceContentIdMatchesDigest(artifactId, digest)
+  return Object.freeze({
+    mediaType: response.headers.get('content-type') ?? 'application/octet-stream',
+    fileName, bytes,
+  })
+}
 
 export type PrepareConfidentialArtifactUploadInput = Readonly<{
   bytes: Uint8Array
@@ -266,18 +545,410 @@ export class AntifraudGatewayClient {
   }>> {
     const normalizedId = artifactId.trim()
     if (!normalizedId) throw new TypeError('An artifact identifier is required.')
+    assertSha3_384EvidenceContentId(normalizedId)
     const response = await this.#authorizedFetch(
       `/v1/confidential-artifacts/${encodeURIComponent(normalizedId)}`,
       'GET',
     )
     if (!response.ok) await this.#throwGatewayError(response)
-    const disposition = response.headers.get('content-disposition') ?? ''
-    const fileName = disposition.match(/filename="([^"]+)"/u)?.[1] ?? 'artifact.bin'
-    return Object.freeze({
-      mediaType: response.headers.get('content-type') ?? 'application/octet-stream',
-      fileName,
-      bytes: new Uint8Array(await response.arrayBuffer()),
+    return readVerifiedArtifact(response, normalizedId)
+  }
+
+  async registerLinkedDocument(command: Readonly<{
+    artifactId: string
+    providerReference: string
+    documentReference: string
+  }>): Promise<Readonly<{artifactId: string; mediaType: string; fileName: string}>> {
+    const {artifactId, providerReference, documentReference} = command
+    assertSha3_384EvidenceContentId(artifactId)
+    const opaqueReference = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u
+    if (Object.keys(command).some(key => !['artifactId', 'providerReference', 'documentReference'].includes(key))
+      || typeof providerReference !== 'string' || !opaqueReference.test(providerReference)
+      || typeof documentReference !== 'string' || !opaqueReference.test(documentReference)) {
+      throw new TypeError('Invalid linked document registration command.')
+    }
+    const response = await this.#requestProtectedDocument(
+      '/v1/linked-documents', 'POST', {artifactId, providerReference, documentReference}, 'linked document registration',
+    )
+    const payload: unknown = await response.json()
+    if (!payload || typeof payload !== 'object') throw new Error('Invalid linked document registration response.')
+    const receipt = payload as Record<string, unknown>
+    if (receipt.artifactId !== artifactId || typeof receipt.mediaType !== 'string' || typeof receipt.fileName !== 'string') {
+      throw new Error('The Gateway linked document receipt does not match the requested original.')
+    }
+    return Object.freeze({artifactId, mediaType: receipt.mediaType, fileName: receipt.fileName})
+  }
+
+  async createDocumentDisclosure(command: CreateDocumentDisclosure): Promise<DocumentDisclosure> {
+    const {artifactId, recipientReference, expiresAt} = command
+    assertSha3_384EvidenceContentId(artifactId)
+    if (Object.keys(command).some(key => !['artifactId', 'recipientReference', 'expiresAt'].includes(key))
+      || typeof recipientReference !== 'string' || !/^[^\s\p{Cc}]{1,256}$/u.test(recipientReference)
+      || !Number.isSafeInteger(expiresAt) || expiresAt <= 0) {
+      throw new TypeError('Invalid document disclosure command.')
+    }
+    const response = await this.#requestProtectedDocument(disclosurePath, 'POST', {artifactId, recipientReference, expiresAt})
+    const result = parseDocumentDisclosure(await response.json())
+    if (result.artifactId !== artifactId || result.expiresAt !== expiresAt) {
+      throw new Error('The Gateway disclosure does not match the requested original and expiry.')
+    }
+    return result
+  }
+
+  async listDocumentDisclosures(): Promise<readonly DocumentDisclosure[]> {
+    const response = await this.#requestProtectedDocument(disclosurePath, 'GET')
+    const payload: unknown = await response.json()
+    if (!payload || typeof payload !== 'object' || !('items' in payload) || !Array.isArray(payload.items)) {
+      throw new Error('Invalid Gateway document disclosure list.')
+    }
+    return payload.items.map(parseDocumentDisclosure)
+  }
+
+  async readDisclosedArtifact(entry: Pick<DocumentDisclosure, 'id' | 'artifactId'>): Promise<OriginalArtifact> {
+    const {id, artifactId} = entry
+    requireDisclosureIdentifier(id)
+    assertSha3_384EvidenceContentId(artifactId)
+    const response = await this.#requestProtectedDocument(`${disclosurePath}/${id}/file`, 'GET')
+    return readVerifiedArtifact(response, artifactId)
+  }
+
+  async checkDisclosedInvoiceProof(entry: Pick<DocumentDisclosure, 'id' | 'artifactId'>): Promise<DisclosedInvoiceProofReceipt> {
+    const {id, artifactId} = entry
+    requireDisclosureIdentifier(id)
+    assertSha3_384EvidenceContentId(artifactId)
+    const response = await this.#requestProtectedDocument(`${disclosurePath}/${id}/verification`, 'GET')
+    const receipt = await response.json() as Partial<{artifactId: string; status: string; manifestVersion: string; acceptedFulfillmentOriginals: number}> | null
+    if (receipt?.artifactId === artifactId) {
+      const {status, manifestVersion, acceptedFulfillmentOriginals} = receipt
+      const fields = Object.keys(receipt)
+      if (status === 'verified' && typeof manifestVersion === 'string'
+        && (acceptedFulfillmentOriginals === undefined ? fields.length === 3
+          : fields.length === 4 && Number.isInteger(acceptedFulfillmentOriginals)
+            && acceptedFulfillmentOriginals >= 0 && acceptedFulfillmentOriginals <= 62)) {
+        try {
+          assertSha3_384EvidenceContentId(manifestVersion)
+          return Object.freeze({status, artifactId, manifestVersion,
+            ...(acceptedFulfillmentOriginals === undefined ? {} : {acceptedFulfillmentOriginals})})
+        } catch {
+          throw new Error('Invalid Gateway invoice proof receipt.')
+        }
+      }
+      if (fields.length === 2 && (status === 'no-proof' || status === 'unavailable' || status === 'verification-failed')) {
+        return Object.freeze({status, artifactId})
+      }
+    }
+    throw new Error('Invalid Gateway invoice proof receipt.')
+  }
+
+  async revokeDocumentDisclosure(id: string): Promise<void> {
+    requireDisclosureIdentifier(id)
+    const response = await this.#requestProtectedDocument(`${disclosurePath}/${id}`, 'DELETE')
+    if (response.status !== 204) throw new Error('The Gateway did not confirm disclosure withdrawal.')
+  }
+
+  async listDocumentSections(): Promise<readonly DocumentSectionSummary[]> {
+    const response = await this.#requestProtectedDocument(sectionPath, 'GET', undefined, 'document sections')
+    const {sections} = await readProtectedDocumentJson(response, 128 * 1024)
+    if (!Array.isArray(sections) || sections.length > 128) throw new Error('Invalid Gateway document section catalog.')
+    return sections.map((value: Partial<DocumentSectionSummary>) => {
+      if (!value || typeof value.id !== 'string' || !documentSectionId.test(value.id)
+        || typeof value.read !== 'boolean' || typeof value.write !== 'boolean' || !Array.isArray(value.classifications)) {
+        throw new Error('Invalid Gateway document section.')
+      }
+      const classifications = value.classifications.map((type: DocumentSectionSummary['classifications'][number]) => {
+        if (!type || typeof type.id !== 'string' || !documentIndexReference.test(type.id) || !Array.isArray(type.mediaTypes)
+          || type.mediaTypes.some(media => typeof media !== 'string' || !documentMediaType.test(media))) {
+          throw new Error('Invalid Gateway document classification.')
+        }
+        return {id: type.id, mediaTypes: type.mediaTypes}
+      })
+      return {id: value.id, classifications, read: value.read, write: value.write}
     })
+  }
+
+  async listSectionDocuments(section: string, cursor?: string): Promise<Readonly<{
+    entries: readonly SectionDocumentEntry[]; nextCursor?: string
+  }>> {
+    requireSectionId(section)
+    if (cursor !== undefined && !documentSectionEntryId.test(cursor)) throw new TypeError('Invalid document cursor.')
+    const query = cursor ? new URLSearchParams({cursor}) : undefined
+    const response = await this.#requestProtectedDocument(sectionPath + '/' + section, 'GET', undefined, 'document sections', query)
+    const {entries, nextCursor} = await readProtectedDocumentJson(response, 64 * 1024)
+    if (!Array.isArray(entries) || entries.length > 25
+      || (nextCursor !== undefined && (typeof nextCursor !== 'string' || !documentSectionEntryId.test(nextCursor)))) {
+      throw new Error('Invalid Gateway document section page.')
+    }
+    return {entries: entries.map(parseSectionEntry), ...(nextCursor ? {nextCursor} : {})}
+  }
+
+  async uploadSectionDocument(section: string, input: ConfidentialArtifactGatewayRequest): Promise<SectionDocumentEntry> {
+    requireSectionId(section)
+    const [document] = input.document.documents
+    if (!document || input.document.documents.length !== 1) throw new TypeError('One document is required.')
+    const response = await this.#requestProtectedDocument(sectionPath + '/' + section + '/uploads', 'POST', input, 'document sections')
+    const entry = parseSectionEntry(await readProtectedDocumentJson(response, 4096))
+    if (entry.origin !== 'uploaded' || entry.artifactId !== document.attachment.contentId || entry.documentReference !== document.id
+      || entry.classification !== document.additionalType || entry.mediaType !== document.attachment.mediaType) {
+      throw new Error('The Gateway upload receipt does not identify this document.')
+    }
+    return entry
+  }
+
+  async linkSectionDocument(section: string, command: Readonly<{
+    documentReference: string; classification: string; providerReference: string; providerDocumentReference: string
+  }>): Promise<SectionDocumentEntry> {
+    requireSectionId(section)
+    const {documentReference, classification, providerReference, providerDocumentReference} = command
+    if (!documentIndexReference.test(documentReference) || !documentIndexReference.test(classification)
+      || !documentProviderReference.test(providerReference) || !documentProviderReference.test(providerDocumentReference)) {
+      throw new TypeError('Invalid document link.')
+    }
+    const response = await this.#requestProtectedDocument(sectionPath + '/' + section + '/links', 'POST',
+      {documentReference, classification, providerReference, providerDocumentReference}, 'document sections')
+    const entry = parseSectionEntry(await readProtectedDocumentJson(response, 4096))
+    if (entry.origin !== 'linked' || entry.documentReference !== documentReference || entry.classification !== classification) {
+      throw new Error('The Gateway link receipt does not identify this document.')
+    }
+    return entry
+  }
+
+  async readSectionDocument(section: string, entryId: string, artifactId: string): Promise<OriginalArtifact> {
+    requireSectionId(section)
+    if (!documentSectionEntryId.test(entryId)) throw new TypeError('A valid document entry identifier is required.')
+    assertSha3_384EvidenceContentId(artifactId)
+    const response = await this.#requestProtectedDocument(sectionPath + '/' + section + '/' + entryId + '/file',
+      'GET', undefined, 'document sections')
+    return readVerifiedArtifact(response, artifactId, 8 * 1024 * 1024)
+  }
+
+  async listEducationBookletItems(after?: string): Promise<Readonly<{
+    entries: readonly EducationBookletItem[]
+    nextCursor?: string
+  }>> {
+    if (after !== undefined && !agreementCursor.test(after)) throw new TypeError('Invalid education list cursor.')
+    const response = await this.#requestProtectedDocument(educationPath, 'GET', undefined, 'education booklet', after)
+    const {entries, nextCursor} = await readProtectedDocumentJson(response, 32768)
+    if (!Array.isArray(entries) || entries.length > 25
+      || (nextCursor !== undefined && (typeof nextCursor !== 'string' || !agreementCursor.test(nextCursor)))) {
+      throw new Error('Invalid Gateway education collection.')
+    }
+    const items = entries.map((entry: unknown): EducationBookletItem => {
+      if (!entry || typeof entry !== 'object') throw new Error('Invalid Gateway education item.')
+      const {credentialVersion, qualificationReference, type, label} = entry as Partial<EducationBookletItem>
+      if (typeof credentialVersion !== 'string' || typeof qualificationReference !== 'string' || !agreementRef.test(qualificationReference)
+        || typeof type !== 'string' || !educationTypes.has(type)
+        || (label !== undefined && (typeof label !== 'string' || label.length > 180 || !label.trim()))) {
+        throw new Error('Invalid Gateway education item.')
+      }
+      assertSha3_384EvidenceContentId(credentialVersion)
+      return {credentialVersion, qualificationReference, type, ...(label ? {label} : {})}
+    })
+    return {entries: items, ...(nextCursor ? {nextCursor} : {})}
+  }
+
+  async downloadEducationBooklet(versions: readonly string[]): Promise<Readonly<{body: ReadableStream<Uint8Array>; size: number}>> {
+    if (!Array.isArray(versions) || !versions.length || versions.length > 16 || new Set(versions).size !== versions.length
+      || versions.some(version => typeof version !== 'string')) throw new TypeError('Invalid education booklet selection.')
+    versions.forEach(assertSha3_384EvidenceContentId)
+    const response = await this.#requestProtectedDocument(educationPath, 'POST', {credentialVersions: versions}, 'education booklet')
+    const size = Number(response.headers.get('content-length'))
+    if (!response.body || response.headers.get('content-type') !== educationBookletMediaType
+      || !Number.isSafeInteger(size) || size <= 0 || size > maximumEducationPackageBytes) {
+      await response.body?.cancel().catch(() => undefined)
+      throw new Error('Invalid Gateway education booklet attachment.')
+    }
+    let read = 0
+    return {size, body: response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        read += chunk.byteLength
+        if (read > size) throw new Error('Invalid education booklet attachment size.')
+        controller.enqueue(chunk)
+      },
+      flush() {
+        if (read !== size) throw new Error('Incomplete education booklet attachment.')
+      },
+    }))}
+  }
+
+  async listAgreementInvitations(after?: string): Promise<Readonly<{
+    entries: readonly AgreementInvitation[]
+    nextCursor?: string
+  }>> {
+    if (after !== undefined && !agreementCursor.test(after)) throw new TypeError('Invalid agreement invitation cursor.')
+    const path = `${agreementPath}/invitations`
+    const response = await this.#requestProtectedDocument(path, 'GET', undefined, 'agreement approval', after)
+    const page = await readProtectedDocumentJson(response, 32768)
+    const {entries, nextCursor} = page
+    if (!Array.isArray(entries) || entries.length > 25
+      || (nextCursor !== undefined && (typeof nextCursor !== 'string' || !agreementCursor.test(nextCursor)))) {
+      throw new Error('Invalid Gateway agreement invitation page.')
+    }
+    return {entries: entries.map(parseAgreementInvitation), ...(nextCursor ? {nextCursor} : {})}
+  }
+
+  async prepareAgreementApproval(manifestVersion: string): Promise<AgreementSigningRequest> {
+    assertSha3_384EvidenceContentId(manifestVersion)
+    const response = await this.#requestProtectedDocument(
+      `${agreementPath}/${manifestVersion}/signing-request`, 'GET', undefined, 'agreement approval',
+    )
+    const draft = await readProtectedDocumentJson(response, 12 * 1024 * 1024)
+    const {documentContentId, signing, keyId} = draft
+    if (draft.manifestVersion !== manifestVersion || typeof documentContentId !== 'string'
+      || (signing !== 'independent' && signing !== 'ordered') || typeof keyId !== 'string' || !agreementRef.test(keyId)) {
+      throw new Error('Invalid Gateway agreement review.')
+    }
+    const original = decodeProtectedDocumentBytes(draft.original, 8 * 1024 * 1024)
+    assertSha3_384EvidenceContentIdMatchesDigest(documentContentId, createHash('sha3-384').update(original).digest('base64'))
+    return {manifestVersion, documentContentId, signing, keyId, original, payload: decodeProtectedDocumentBytes(draft.payload, 16384)}
+  }
+
+  async submitAgreementProof(manifestVersion: string, proof: string): Promise<AgreementApprovalReceipt> {
+    assertSha3_384EvidenceContentId(manifestVersion)
+    if (typeof proof !== 'string' || proof.length > 16384 || !detachedProof.test(proof)) {
+      throw new TypeError('Invalid detached agreement proof.')
+    }
+    const response = await this.#requestProtectedDocument(
+      `${agreementPath}/${manifestVersion}/proofs`, 'POST', {proof}, 'agreement approval',
+    )
+    const receipt = await readProtectedDocumentJson(response, 4096)
+    const {status, signedCount, requiredCount} = receipt
+    if (receipt.manifestVersion !== manifestVersion || typeof signedCount !== 'number' || !Number.isInteger(signedCount)
+      || typeof requiredCount !== 'number' || !Number.isInteger(requiredCount) || requiredCount < 2 || requiredCount > 16
+      || signedCount < 1 || signedCount > requiredCount
+      || (status !== 'complete' && status !== 'awaiting-signatures') || (status === 'complete') !== (signedCount === requiredCount)) {
+      throw new Error('Invalid Gateway agreement approval receipt.')
+    }
+    return {manifestVersion, status, signedCount, requiredCount}
+  }
+
+  async issueFulfillmentRequest(orderReference: string): Promise<FulfillmentRequestSummary> {
+    if (typeof orderReference !== 'string' || !fulfillmentRequestShape.test(orderReference)) {
+      throw new TypeError('Invalid fulfillment order reference.')
+    }
+    const response = await this.#requestProtectedDocument(fulfillmentPath + '/requests', 'POST', {orderReference}, 'fulfillment acceptance')
+    return parseFulfillmentRequestSummary(await readProtectedDocumentJson(response, 4096))
+  }
+
+  async listFulfillmentRequests(after?: string): Promise<Readonly<{
+    entries: readonly FulfillmentRequestSummary[]; nextCursor?: string
+  }>> {
+    if (after !== undefined && !/^[0-9a-f]{64}$/u.test(after)) throw new TypeError('Invalid fulfillment request cursor.')
+    const response = await this.#requestProtectedDocument(fulfillmentPath + '/requests', 'GET', undefined, 'fulfillment acceptance', after)
+    const {entries, nextCursor} = await readProtectedDocumentJson(response, 32768)
+    if (!Array.isArray(entries) || entries.length > 25
+      || (nextCursor !== undefined && (typeof nextCursor !== 'string' || !/^[0-9a-f]{64}$/u.test(nextCursor)))) {
+      throw new Error('Invalid Gateway fulfillment request page.')
+    }
+    return {entries: entries.map(parseFulfillmentRequestSummary), ...(nextCursor ? {nextCursor} : {})}
+  }
+
+  async requestInvoiceIssuance(invoiceReference: string): Promise<InvoiceIssuanceRequestSummary> {
+    if (typeof invoiceReference !== 'string' || !fulfillmentRequestShape.test(invoiceReference)) {
+      throw new TypeError('Invalid approved invoice reference.')
+    }
+    const response = await this.#requestProtectedDocument(invoiceIssuancePath + '/requests', 'POST', {invoiceReference}, 'invoice issuance')
+    return parseInvoiceIssuanceRequestSummary(await readProtectedDocumentJson(response, 4096))
+  }
+
+  async listInvoiceIssuanceRequests(after?: string): Promise<Readonly<{
+    entries: readonly InvoiceIssuanceRequestSummary[]; nextCursor?: string
+  }>> {
+    if (after !== undefined && !/^[0-9a-f]{64}$/u.test(after)) throw new TypeError('Invalid invoice request cursor.')
+    const response = await this.#requestProtectedDocument(invoiceIssuancePath + '/requests', 'GET', undefined, 'invoice issuance', after)
+    const {entries, nextCursor} = await readProtectedDocumentJson(response, 32768)
+    if (!Array.isArray(entries) || entries.length > 25
+      || (nextCursor !== undefined && (typeof nextCursor !== 'string' || !/^[0-9a-f]{64}$/u.test(nextCursor)))) {
+      throw new Error('Invalid Gateway invoice issuance request page.')
+    }
+    return {entries: entries.map(parseInvoiceIssuanceRequestSummary), ...(nextCursor ? {nextCursor} : {})}
+  }
+
+  /** The document composition supplies the shared canonical invoice manifest decoder. */
+  async prepareInvoiceIssuance(requestId: string, decodeManifest: (payload: Uint8Array) => InvoiceReviewManifest): Promise<InvoiceIssuanceReview> {
+    if (typeof requestId !== 'string' || !fulfillmentRequestShape.test(requestId)) throw new TypeError('Invalid invoice issuance request.')
+    const response = await this.#requestProtectedDocument(invoiceIssuancePath + '/' + requestId + '/signing-request',
+      'GET', undefined, 'invoice issuance')
+    const draft = await readProtectedDocumentJson(response, 45 * 1024 * 1024)
+    const {manifestVersion, keyId, originals} = draft
+    if (typeof manifestVersion !== 'string' || typeof keyId !== 'string' || !agreementRef.test(keyId)
+      || !Array.isArray(originals) || originals.length < 2 || originals.length > 64) {
+      throw new Error('Invalid Gateway invoice issuance review.')
+    }
+    const payload = decodeProtectedDocumentBytes(draft.payload, 65536)
+    assertSha3_384EvidenceContentIdMatchesDigest(manifestVersion, createHash('sha3-384').update(payload).digest('base64'))
+    const {issuerReference, invoiceReference, documents} = decodeManifest(new Uint8Array(payload))
+    if (issuerReference !== draft.issuerReference || invoiceReference !== draft.invoiceReference
+      || documents.length !== originals.length) throw new Error('Invalid Gateway invoice issuance manifest.')
+    const expected = new Map(documents.map(document => [document.contentId, document]))
+    let remaining = maximumInvoiceOriginalBytes
+    const checked = originals.map((value: unknown) => {
+      if (!value || typeof value !== 'object') throw new Error('Invalid Gateway invoice original.')
+      const entry = value as Partial<InvoiceReviewDocument> & {original?: unknown}
+      const document = entry.contentId && expected.get(entry.contentId)
+      if (!document || entry.role !== document.role || entry.mediaType !== document.mediaType
+        || entry.documentReference !== document.documentReference) throw new Error('Invalid Gateway invoice original.')
+      const original = decodeProtectedDocumentBytes(entry.original, remaining)
+      remaining -= original.length
+      assertSha3_384EvidenceContentIdMatchesDigest(document.contentId, createHash('sha3-384').update(original).digest('base64'))
+      expected.delete(document.contentId)
+      return {...document, original}
+    })
+    return {requestId, manifestVersion, issuerReference, invoiceReference, keyId, payload, originals: checked}
+  }
+
+  async submitInvoiceIssuanceProof(review: Pick<InvoiceIssuanceReview, 'requestId' | 'manifestVersion'>, proof: string) {
+    const {requestId, manifestVersion} = review
+    assertSha3_384EvidenceContentId(manifestVersion)
+    if (typeof requestId !== 'string' || !fulfillmentRequestShape.test(requestId)
+      || typeof proof !== 'string' || proof.length > 16384 || !detachedProof.test(proof)) {
+      throw new TypeError('Invalid detached invoice issuance proof.')
+    }
+    const response = await this.#requestProtectedDocument(invoiceIssuancePath + '/' + requestId + '/proofs',
+      'POST', {manifestVersion, proof}, 'invoice issuance')
+    const receipt = await readProtectedDocumentJson(response, 4096)
+    if (receipt.status !== 'registered' || receipt.manifestVersion !== manifestVersion) {
+      throw new Error('Invalid Gateway invoice issuance receipt.')
+    }
+    return {status: 'registered' as const, manifestVersion}
+  }
+
+  async prepareFulfillmentAcceptance(requestId: string): Promise<FulfillmentReview> {
+    if (!fulfillmentRequestShape.test(requestId)) throw new TypeError('Invalid fulfillment request.')
+    const response = await this.#requestProtectedDocument(`${fulfillmentPath}/${requestId}/signing-request`,
+      'GET', undefined, 'fulfillment acceptance')
+    const draft = await readProtectedDocumentJson(response, 12 * 1024 * 1024)
+    const {contentId, documentReference, role, supplierReference, receiverReference, mediaType, keyId} = draft
+    if (typeof contentId !== 'string' || (role !== 'receipt' && role !== 'service-acceptance')
+      || (mediaType !== 'application/pdf' && mediaType !== 'application/xml') || typeof keyId !== 'string' || !agreementRef.test(keyId)
+      || typeof documentReference !== 'string' || !fulfillmentReference.test(documentReference)
+      || typeof supplierReference !== 'string' || !fulfillmentReference.test(supplierReference)
+      || typeof receiverReference !== 'string' || !fulfillmentReference.test(receiverReference) || receiverReference === supplierReference) {
+      throw new Error('Invalid Gateway fulfillment review.')
+    }
+    const original = decodeProtectedDocumentBytes(draft.original, 8 * 1024 * 1024)
+    const payload = decodeProtectedDocumentBytes(draft.payload, 4096)
+    assertSha3_384EvidenceContentIdMatchesDigest(contentId, createHash('sha3-384').update(original).digest('base64'))
+    const statement: unknown = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(payload))
+    const expected = {profile: 'fulfillment-acceptance-v1', contentId, documentReference, role, supplierReference, receiverReference}
+    if (!statement || typeof statement !== 'object' || Object.keys(statement).length !== Object.keys(expected).length
+      || Object.entries(expected).some(([key, value]) => (statement as Record<string, unknown>)[key] !== value)) {
+      throw new Error('Invalid Gateway fulfillment statement.')
+    }
+    return {requestId, contentId, documentReference, role, supplierReference, receiverReference, mediaType, keyId, original, payload}
+  }
+
+  async submitFulfillmentProof(review: Pick<FulfillmentReview, 'requestId' | 'contentId' | 'documentReference'>, proof: string) {
+    assertSha3_384EvidenceContentId(review.contentId)
+    if (!fulfillmentRequestShape.test(review.requestId) || typeof proof !== 'string' || proof.length > 16384 || !detachedProof.test(proof)) {
+      throw new TypeError('Invalid detached fulfillment proof.')
+    }
+    const response = await this.#requestProtectedDocument(`${fulfillmentPath}/${review.requestId}/proofs`,
+      'POST', {proof}, 'fulfillment acceptance')
+    const receipt = await readProtectedDocumentJson(response, 4096)
+    if (receipt.status !== 'registered' || receipt.contentId !== review.contentId || receipt.documentReference !== review.documentReference) {
+      throw new Error('Invalid Gateway fulfillment receipt.')
+    }
+    return {status: 'registered' as const, contentId: review.contentId, documentReference: review.documentReference}
   }
 
   async readControllerResource<T extends keyof ControllerResources>(
@@ -410,12 +1081,7 @@ export class AntifraudGatewayClient {
   async #protectedJsonRequest(
     path: string, body: object, operation: 'verification' | 'booking decision' = 'verification',
   ): Promise<unknown> {
-    const endpoint = new URL(`${this.#baseUrl}${path}`)
-    const localTest = this.#allowLocalTestEndpoint && process.env.NODE_ENV === 'test'
-      && endpoint.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(endpoint.hostname)
-    if ((!localTest && endpoint.protocol !== 'https:') || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
-      throw new Error(`Gateway ${operation} requires an HTTPS endpoint or an explicit loopback test.`)
-    }
+    this.#requireProtectedEndpoint(path, operation)
     const response = await this.#authorizedFetch(path, 'POST', body, true)
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined)
@@ -423,6 +1089,31 @@ export class AntifraudGatewayClient {
     }
     try {return await response.json()}
     catch {throw new Error(`The gateway ${operation} response is invalid.`)}
+  }
+
+  async #requestProtectedDocument(
+    path: string, method: 'GET' | 'POST' | 'DELETE', body?: object,
+    operation: 'document disclosure' | 'linked document registration' | 'agreement approval' | 'education booklet' | 'document sections' | 'fulfillment acceptance' | 'invoice issuance' = 'document disclosure',
+    pagination?: string | URLSearchParams,
+  ): Promise<Response> {
+    this.#requireProtectedEndpoint(path, operation)
+    const query = typeof pagination === 'string' ? new URLSearchParams({after: pagination}) : pagination
+    const target = query ? path + '?' + query.toString() : path
+    const response = await this.#authorizedFetch(target, method, body, true)
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined)
+      throw new GatewayProtectedRequestError(operation, response.status)
+    }
+    return response
+  }
+
+  #requireProtectedEndpoint(path: string, operation: string): void {
+    const endpoint = new URL(`${this.#baseUrl}${path}`)
+    const localTest = this.#allowLocalTestEndpoint && process.env.NODE_ENV === 'test'
+      && endpoint.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(endpoint.hostname)
+    if ((!localTest && endpoint.protocol !== 'https:') || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+      throw new Error(`Gateway ${operation} requires an HTTPS endpoint or an explicit loopback test.`)
+    }
   }
 
   async #post<T>(path: string, body: object): Promise<T> {

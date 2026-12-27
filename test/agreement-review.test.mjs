@@ -1,0 +1,109 @@
+// Flow contract: fetch an agreement's reviewed bytes through the scoped BFF, verify the original, and require the same signing payload at approval. Only the trusted current wallet connection is invoked. Reject cross-origin requests, changed payloads, wrong originals, extra authority fields and invalid Gateway receipts.
+import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
+import test from 'node:test'
+import {buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
+import * as sdk from '../dist/index.js'
+
+const portal = 'https://portal.example'
+const gateway = 'https://gateway.example'
+const original = Buffer.from('Synthetic agreement original')
+const manifest = Buffer.from('Canonical exact signing payload')
+const cid = bytes => buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').update(bytes).digest())
+const version = cid(manifest)
+const draft = {manifestVersion: version, documentContentId: cid(original), original: original.toString('base64'),
+  payload: manifest.toString('base64'), signing: 'ordered', keyId: 'wallet:billing'}
+const proof = 'a..b'
+const receipt = {manifestVersion: version, status: 'awaiting-signatures', signedCount: 1, requiredCount: 2}
+
+test('an explicit review handoff can invoke only the current wallet with authoritative signing bytes', async () => {
+  let returned = draft
+  let returnedReceipt = receipt
+  let currentWallet = true
+  const requests = []
+  let signings = 0
+  const route = sdk.createAgreementApprovalRoute({
+    portalOrigin: portal, gatewayEndpoint: gateway,
+    resolveSession: async cookie => cookie === 'session=owner' ? {
+      gatewayAccessToken: 'scoped',
+      signReviewedAgreement: currentWallet ? async request => {
+        signings++
+        assert.equal(request.manifestVersion, version)
+        assert.deepEqual(Buffer.from(request.payload), manifest)
+        assert.equal(request.keyId, draft.keyId)
+        return proof
+      } : undefined,
+    } : undefined,
+    fetch: async (target, init) => {
+      assert.equal(init.redirect, 'error')
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer scoped')
+      const path = new URL(target).pathname
+      requests.push(path)
+      if (path.endsWith('/signing-request')) return Response.json(returned)
+      assert.equal(path, '/v1/document-index/agreements/' + version + '/proofs')
+      assert.deepEqual(JSON.parse(init.body), {proof})
+      return Response.json(returnedReceipt)
+    },
+  })
+  const headers = {cookie: 'session=owner', 'sec-fetch-site': 'same-origin'}
+  const get = (query, extra = {}) => route(new Request(portal + '/api/documents/agreements?' + query,
+    {headers: {...headers, ...extra}}))
+  const approve = (changes = {}, origin = portal) => route(new Request(portal + '/api/documents/agreements', {
+    method: 'POST', headers: {...headers, origin, 'content-type': 'application/json'},
+    body: JSON.stringify({manifestVersion: version, reviewBinding: fingerprint, ...changes}),
+  }))
+  assert.equal((await get('version=' + version, {'sec-fetch-site': 'cross-site'})).status, 403)
+  const review = await get('version=' + version)
+  assert.equal(review.status, 200)
+  assert.equal(review.headers.get('cache-control'), 'no-store')
+  const {reviewBinding: fingerprint, ...summary} = await review.json()
+  assert.equal(typeof fingerprint, 'string')
+  assert.deepEqual(summary, {manifestVersion: version, documentContentId: draft.documentContentId, signing: 'ordered',
+    walletAvailable: true})
+  const file = await get('version=' + version + '&original=1')
+  assert.match(file.headers.get('content-disposition'), /^attachment;/u)
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), original)
+  assert.equal((await approve({}, 'https://other.example')).status, 403)
+  assert.equal((await approve({actor: 'caller-chosen'})).status, 400)
+  returned = {...draft, payload: Buffer.from('Different countersignature binding').toString('base64')}
+  assert.equal((await approve()).status, 409)
+  returned = {...draft, original: Buffer.from('Different original').toString('base64')}
+  assert.equal((await approve()).status, 502)
+  assert.equal(signings, 0)
+  returned = draft
+  currentWallet = false
+  assert.equal((await approve()).status, 403)
+  assert.equal(signings, 0)
+  currentWallet = true
+  assert.deepEqual(await (await approve()).json(), receipt)
+  returnedReceipt = {...receipt, status: 'complete'}
+  assert.equal((await approve()).status, 502)
+  assert.equal(signings, 2)
+})
+
+test('lists only safe addressed invitation summaries with a scoped continuation', async () => {
+  const after = 'a'.repeat(64)
+  const nextCursor = 'b'.repeat(64)
+  const entry = {agreementReference: 'agreement:shipment-014', manifestVersion: version, signing: 'ordered',
+    status: 'waiting', signedCount: 0, requiredCount: 2}
+  let current = {entries: [{...entry, document: 'private', signer: 'private'}], nextCursor}
+  const fetch = async (input, init) => {
+    const target = new URL(input)
+    assert.equal(target.pathname, '/v1/document-index/agreements/invitations')
+    assert.equal(init.redirect, 'error')
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer scoped')
+    assert.equal(target.searchParams.get('after'), after)
+    return Response.json(current)
+  }
+  const route = sdk.createAgreementApprovalRoute({portalOrigin: portal, gatewayEndpoint: gateway,
+    resolveSession: async () => ({gatewayAccessToken: 'scoped'}), fetch})
+  const request = (query, site = 'same-origin') => route(new Request(
+    portal + '/api/documents/agreements?' + query, {headers: {'sec-fetch-site': site, cookie: 'session=synthetic'}}))
+  assert.equal((await request('inbox=1&after=' + after, 'cross-site')).status, 403)
+  assert.equal((await request('inbox=1&after=' + after + '&participant=another')).status, 400)
+  const valid = await request('inbox=1&after=' + after)
+  assert.equal(valid.status, 200)
+  assert.deepEqual(await valid.json(), {entries: [entry], nextCursor})
+  current = {entries: [{...entry, status: 'complete'}], nextCursor}
+  assert.equal((await request('inbox=1&after=' + after)).status, 502)
+})

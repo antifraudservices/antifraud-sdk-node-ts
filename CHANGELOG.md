@@ -2,6 +2,57 @@
 
 ## Unreleased
 
+- Request invoice signing by an approved source reference and list bounded,
+  addressed signing requests through the shared Gateway and portal adapters.
+
+- Serve the supplier's invoice review through an authenticated, same-origin
+  portal route. Bind original downloads and organization wallet approval to
+  the reviewed version and reject stale reviews or withdrawn sessions.
+
+- Review the exact canonical invoice manifest and its originals before asking
+  the supplier's wallet to sign, and submit the detached proof for the
+  reviewed version through the protected Gateway client.
+
+- Read exact private delivery evidence from a submitted ERPNext sales
+  order and its linked delivery note through a read-only connector.
+
+- Request recipient acceptance using a governed order reference and
+  list addressed requests through the same-origin document portal route.
+
+- Bind recipient wallet approval to an exact fulfillment signing request
+  through the same-origin document portal adapter.
+
+- Read the verified fulfillment acceptance count in an exact accounting
+  disclosure receipt when the Gateway applied acceptance policy.
+
+- File, list and download exact section documents through the governed Gateway
+  client and same-origin portal route. Check the downloaded file digest.
+
+- List a holder’s education credentials and stream a private booklet for the
+  selected versions through a same-origin portal request.
+
+- List authorized agreement invitations with a bounded cursor and safe status
+  summaries in the Gateway client and agreement portal handler.
+
+- Review an agreement through the protected Gateway adapter, verify the
+  original bytes and bind wallet approval to the exact reviewed payload.
+
+- Read a scoped invoice proof receipt for an authorized disclosure. Verify
+  that the receipt names the exact disclosed artifact.
+
+- Register a provider-hosted original using the exact content identifier
+  and approved opaque provider and document references through the Gateway.
+
+- Add exact document disclosure operations for authenticated source and
+  recipient connections. Verify original bytes against the disclosed content
+  ID before returning them.
+- Read bounded UBL Invoice 2 XML originals into a simple CAD and USD draft
+  projection with line, amount, date, supplier and fulfillment references.
+  Reject ambiguous fields, unsafe XML and unsupported monetary adjustments.
+
+- Validate the canonical artifact content identifier before retrieval and
+  verify the SHA3-384 digest of downloaded bytes before returning the file.
+
 - Submit an authenticated service booking decision and return the exact booking, slot, revision and status committed by the Gateway.
 
 - Document how registered organization controllers sign from managed wallets or externally held keys.
