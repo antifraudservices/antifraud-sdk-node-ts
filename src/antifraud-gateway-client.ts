@@ -89,6 +89,9 @@ export type DocumentDisclosure = Readonly<{
   expiresAt: number
 }>
 
+export type StandingInvoiceDisclosure = DocumentDisclosure & Readonly<{issuerReference: string; startsAt: number}>
+export type ManagedStandingInvoiceDisclosure = StandingInvoiceDisclosure & Readonly<{recipientReference: string}>
+
 export type DisclosedInvoiceProofReceipt = Readonly<{artifactId: string}> & (
   | Readonly<{status: 'no-proof' | 'unavailable' | 'verification-failed'}>
   | Readonly<{status: 'verified'; manifestVersion: string; acceptedFulfillmentOriginals?: number; representation?: 'invoice-pdf' | 'invoice-ubl'}>
@@ -365,6 +368,34 @@ function parseDocumentDisclosure(input: unknown): DocumentDisclosure {
   return Object.freeze({id, artifactId, sourceOrganizationReference, expiresAt})
 }
 
+function standingInvoiceDisclosurePath(artifactId: string): string {
+  assertSha3_384EvidenceContentId(artifactId)
+  return `/v1/document-index/invoices/${artifactId}/standing-disclosures`
+}
+
+function isDisclosureReference(value: unknown): value is string {
+  return typeof value === 'string' && /^[^\s\p{Cc}]{1,256}$/u.test(value)
+}
+
+function validateDocumentDisclosureCommand(command: CreateDocumentDisclosure): void {
+  const {artifactId, recipientReference, expiresAt} = command
+  assertSha3_384EvidenceContentId(artifactId)
+  if (Object.keys(command).some(key => !['artifactId', 'recipientReference', 'expiresAt'].includes(key))
+    || !isDisclosureReference(recipientReference) || !Number.isSafeInteger(expiresAt) || expiresAt <= 0) {
+    throw new TypeError('Invalid document disclosure command.')
+  }
+}
+
+function parseStandingInvoiceDisclosure(input: unknown, artifactId: string): StandingInvoiceDisclosure {
+  const entry = parseDocumentDisclosure(input)
+  const {issuerReference, startsAt} = input as Partial<StandingInvoiceDisclosure>
+  if (entry.artifactId !== artifactId || !isDisclosureReference(issuerReference)
+    || typeof startsAt !== 'number' || !Number.isSafeInteger(startsAt) || startsAt <= 0 || startsAt >= entry.expiresAt) {
+    throw new Error('The Gateway standing disclosure does not match the requested invoice.')
+  }
+  return Object.freeze({...entry, issuerReference, startsAt})
+}
+
 async function readVerifiedArtifact(response: Response, artifactId: string, limit?: number): Promise<OriginalArtifact> {
   const disposition = response.headers.get('content-disposition') ?? ''
   const fileName = disposition.match(/filename="([^"]+)"/u)?.[1] ?? 'artifact.bin'
@@ -606,18 +637,42 @@ export class AntifraudGatewayClient {
 
   async createDocumentDisclosure(command: CreateDocumentDisclosure): Promise<DocumentDisclosure> {
     const {artifactId, recipientReference, expiresAt} = command
-    assertSha3_384EvidenceContentId(artifactId)
-    if (Object.keys(command).some(key => !['artifactId', 'recipientReference', 'expiresAt'].includes(key))
-      || typeof recipientReference !== 'string' || !/^[^\s\p{Cc}]{1,256}$/u.test(recipientReference)
-      || !Number.isSafeInteger(expiresAt) || expiresAt <= 0) {
-      throw new TypeError('Invalid document disclosure command.')
-    }
+    validateDocumentDisclosureCommand(command)
     const response = await this.#requestProtectedDocument(disclosurePath, 'POST', {artifactId, recipientReference, expiresAt})
     const result = parseDocumentDisclosure(await response.json())
     if (result.artifactId !== artifactId || result.expiresAt !== expiresAt) {
       throw new Error('The Gateway disclosure does not match the requested original and expiry.')
     }
     return result
+  }
+
+  async createStandingInvoiceDisclosure(command: CreateDocumentDisclosure): Promise<StandingInvoiceDisclosure> {
+    validateDocumentDisclosureCommand(command)
+    const {artifactId, recipientReference, expiresAt} = command
+    const response = await this.#requestProtectedDocument(standingInvoiceDisclosurePath(artifactId), 'POST', {recipientReference, expiresAt})
+    const rule = parseStandingInvoiceDisclosure(await response.json(), artifactId)
+    if (rule.expiresAt !== expiresAt) throw new Error('The Gateway standing disclosure does not match the requested expiry.')
+    return rule
+  }
+
+  async listStandingInvoiceDisclosures(artifactId: string): Promise<readonly ManagedStandingInvoiceDisclosure[]> {
+    const response = await this.#requestProtectedDocument(standingInvoiceDisclosurePath(artifactId), 'GET')
+    const payload: unknown = await response.json()
+    if (!payload || typeof payload !== 'object' || !('entries' in payload) || !Array.isArray(payload.entries)) {
+      throw new Error('Invalid Gateway standing disclosure list.')
+    }
+    return payload.entries.map((input: unknown) => {
+      const rule = parseStandingInvoiceDisclosure(input, artifactId)
+      const {recipientReference} = input as Partial<ManagedStandingInvoiceDisclosure>
+      if (!isDisclosureReference(recipientReference)) throw new Error('Invalid Gateway standing disclosure connection.')
+      return Object.freeze({...rule, recipientReference})
+    })
+  }
+
+  async revokeStandingInvoiceDisclosure(artifactId: string, id: string): Promise<void> {
+    requireDisclosureIdentifier(id)
+    const response = await this.#requestProtectedDocument(`${standingInvoiceDisclosurePath(artifactId)}/${id}`, 'DELETE')
+    if (response.status !== 204) throw new Error('The Gateway did not confirm standing disclosure withdrawal.')
   }
 
   async listDocumentDisclosures(): Promise<readonly DocumentDisclosure[]> {
