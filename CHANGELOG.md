@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Read a submitted ERPNext sales invoice through its approved order and
+  delivery bindings. Return the matching private PDF and bounded invoice
+  data for a simple CAD or USD accounting draft.
+
 - Request invoice signing by an approved source reference and list bounded,
   addressed signing requests through the shared Gateway and portal adapters.
 

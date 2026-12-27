@@ -64,3 +64,53 @@ test('uses approved ERP metadata and checks exact private attachment bytes', asy
   assert.equal(fileReads, 2)
   assert.equal(await reader.read({...input, salesOrder: '../System Manager'}), undefined)
 })
+
+test('reads a submitted sale and the exact private invoice PDF through the approved delivery chain', async () => {
+  const binding = {...input, salesInvoice: 'INV-129'}
+  const billed = {
+    name: binding.salesInvoice, company: input.company, customer: input.customer, docstatus: 1, is_return: 0,
+    currency: 'CAD', posting_date: '2026-12-27', due_date: '2027-01-02', grand_total: 129,
+    net_total: 129, total_taxes_and_charges: 0, discount_amount: 0, rounding_adjustment: 0, taxes: [],
+    items: [{name: 'sale-line-129', sales_order: input.salesOrder, delivery_note: input.deliveryNote,
+      dn_detail: 'delivery-line-129', so_detail: 'order-line-129', item_code: 'FEED', uom: 'Nos',
+      qty: 2, rate: 64.5, amount: 129, net_amount: 129}],
+  }
+  let overrides = {}
+  let pdfReads = 0
+  const reader = sdk.createErpNextDeliveryEvidenceReader({
+    endpoint: 'https://erp.example', resolveToken: async () => 'key129:secret129',
+    async fetch(url) {
+      switch (decodeURIComponent(new URL(url).pathname)) {
+        case '/api/resource/Sales Order/SAL-ORD-129': return Response.json({data: order})
+        case '/api/resource/Delivery Note/DN-129':
+          return Response.json({data: {...delivery, items: [{...delivery.items[0], name: 'delivery-line-129'}]}})
+        case '/api/resource/Sales Invoice/INV-129': return Response.json({data: {...billed, ...overrides}})
+        case '/api/resource/File/file129': return Response.json({data: {...file, attached_to_doctype: 'Sales Invoice', attached_to_name: 'INV-129'}})
+        case '/private/files/recipient copy.pdf':
+          pdfReads++
+          return new Response(PDF, {headers: {'content-type': 'application/pdf'}})
+        default: throw new Error('Unexpected ERP request.')
+      }
+    },
+  })
+  const result = await reader.readSalesInvoice(binding)
+  assert.equal(result.contentId, contentId)
+  assert.deepEqual(result.bytes, new Uint8Array(PDF))
+  assert.equal(result.invoice.invoiceId, binding.salesInvoice)
+  assert.equal(result.invoice.payableAmount, '129.00')
+  assert.deepEqual(result.invoice.lines, [
+    {lineId: 'sale-line-129', itemId: 'FEED', quantity: '2', unit: 'Nos', unitPrice: '64.50', lineAmount: '129.00'},
+  ])
+  for (overrides of [{docstatus: 0}, {docstatus: 2}, {customer: 'Other buyer'}, {grand_total: 0},
+    {discount_amount: 1}, {posting_date: '2026-02-31'}, {total_taxes_and_charges: 4},
+    {items: [{...billed.items[0], dn_detail: 'another-line'}]},
+    {items: [{...billed.items[0], so_detail: 'another-order-line'}]},
+    {items: [{...billed.items[0], qty: 4}]},
+    {items: [{...billed.items[0], rate: 99}]},
+    {items: [{...billed.items[0], rate: 64.501}]},
+    {items: [...billed.items, {...billed.items[0], name: 'another-billed-line'}]},
+  ]) {
+    assert.equal(await reader.readSalesInvoice(binding), undefined, JSON.stringify(overrides))
+  }
+  assert.equal(pdfReads, 1)
+})

@@ -11,6 +11,8 @@ export type ErpNextDeliveryBinding = Readonly<{
   contentId: string
 }>
 
+export type ErpNextSalesInvoiceBinding = ErpNextDeliveryBinding & Readonly<{salesInvoice: string}>
+
 type ReaderConfiguration = Readonly<{
   endpoint: string
   /** Kept in the server-owned installation credential store as api_key:api_secret. */
@@ -35,48 +37,127 @@ export function createErpNextDeliveryEvidenceReader(config: ReaderConfiguration)
     throw new TypeError('A configured HTTPS ERPNext installation is required.')
   }
 
-  return Object.freeze({
-    async read(input: ErpNextDeliveryBinding) {
-      const expected = {...input}
-      if (![expected.salesOrder, expected.deliveryNote, expected.fileReference].every(value =>
-        typeof value === 'string' && reference.test(value))
-        || ![expected.company, expected.customer].every(value =>
-          typeof value === 'string' && value.trim() === value && businessReference.test(value))
-        || typeof expected.contentId !== 'string' || expected.contentId.length > 80) return
-      try {
-        assertSha3_384EvidenceContentId(expected.contentId)
-        const token = await config.resolveToken()
-        if (typeof token !== 'string' || !tokenShape.test(token)) return
-        const signal = AbortSignal.timeout(20_000)
-        const get = (path: string, accept: string) => (config.fetch ?? fetch)(new URL(path, base), {
-          method: 'GET', headers: {accept, authorization: 'token ' + token}, redirect: 'error', cache: 'no-store', signal,
-        })
-        const record = async (doctype: string, name: string) => {
-          const response = await get('/api/resource/' + encodeURIComponent(doctype) + '/' + encodeURIComponent(name), 'application/json')
-          const payload: unknown = JSON.parse(new TextDecoder('utf-8', {fatal: true})
-            .decode(await boundedResponse(response, maximumRecordBytes, 'application/json')))
-          if (!isObject(payload) || !isObject(payload.data) || payload.data.name !== name) throw new Error('Invalid ERPNext record.')
-          return payload.data
-        }
-        const [order, delivery] = await Promise.all([
-          record('Sales Order', expected.salesOrder), record('Delivery Note', expected.deliveryNote),
-        ])
-        if (!validDelivery(expected, order, delivery)) return
+  async function readContext(expected: ErpNextDeliveryBinding) {
+    if (![expected.salesOrder, expected.deliveryNote, expected.fileReference].every(value =>
+      typeof value === 'string' && reference.test(value))
+      || ![expected.company, expected.customer].every(value =>
+        typeof value === 'string' && value.trim() === value && businessReference.test(value))
+      || typeof expected.contentId !== 'string' || expected.contentId.length > 80) return
+    assertSha3_384EvidenceContentId(expected.contentId)
+    const token = await config.resolveToken()
+    if (typeof token !== 'string' || !tokenShape.test(token)) return
+    const signal = AbortSignal.timeout(20_000)
+    const get = (path: string, accept: string) => (config.fetch ?? fetch)(new URL(path, base), {
+      method: 'GET', headers: {accept, authorization: 'token ' + token}, redirect: 'error', cache: 'no-store', signal,
+    })
+    const record = async (doctype: string, name: string) => {
+      const response = await get('/api/resource/' + encodeURIComponent(doctype) + '/' + encodeURIComponent(name), 'application/json')
+      const payload: unknown = JSON.parse(new TextDecoder('utf-8', {fatal: true})
+        .decode(await boundedResponse(response, maximumRecordBytes, 'application/json')))
+      if (!isObject(payload) || !isObject(payload.data) || payload.data.name !== name) throw new Error('Invalid ERPNext record.')
+      return payload.data
+    }
+    const [order, delivery] = await Promise.all([
+      record('Sales Order', expected.salesOrder), record('Delivery Note', expected.deliveryNote),
+    ])
+    if (!validDelivery(expected, order, delivery)) return
+    return {
+      record, delivery,
+      async readPdf(doctype: string, id: string) {
         const attachment = await record('File', expected.fileReference)
-        if (attachment.is_private !== 1 || attachment.attached_to_doctype !== 'Delivery Note'
-          || attachment.attached_to_name !== expected.deliveryNote) return
+        if (attachment.is_private !== 1 || attachment.attached_to_doctype !== doctype || attachment.attached_to_name !== id) return
         const leaf = fileLeaf(attachment.file_url)
         if (!leaf) return
         const bytes = await boundedResponse(await get(privatePdf + encodeURIComponent(leaf), 'application/pdf'), maximumFileBytes, 'application/pdf')
         if (!bytes.subarray(0, 5).equals(Buffer.from('%PDF-'))
           || buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').update(bytes).digest()) !== expected.contentId) return
-        return Object.freeze({contentId: expected.contentId, bytes: new Uint8Array(bytes), fileName: leaf, mediaType: 'application/pdf' as const})
+        return {contentId: expected.contentId, bytes: new Uint8Array(bytes), fileName: leaf, mediaType: 'application/pdf' as const}
+      },
+    }
+  }
+
+  return Object.freeze({
+    async read(input: ErpNextDeliveryBinding) {
+      const expected = {...input}
+      try {
+        const context = await readContext(expected)
+        const pdf = await context?.readPdf('Delivery Note', expected.deliveryNote)
+        return pdf && Object.freeze(pdf)
       } catch {
-        // A denied document, unavailable installation and invalid source reveal no ERP record.
+        return undefined
+      }
+    },
+    async readSalesInvoice(input: ErpNextSalesInvoiceBinding) {
+      const expected = {...input}
+      if (typeof expected.salesInvoice !== 'string' || !reference.test(expected.salesInvoice)) return
+      try {
+        const context = await readContext(expected)
+        if (!context) return
+        const record = await context.record('Sales Invoice', expected.salesInvoice)
+        const invoice = projectSalesInvoice(expected, record, context.delivery)
+        if (!invoice) return
+        const pdf = await context.readPdf('Sales Invoice', expected.salesInvoice)
+        return pdf && Object.freeze({...pdf, invoice})
+      } catch {
         return undefined
       }
     },
   })
+}
+
+function projectSalesInvoice(expected: ErpNextSalesInvoiceBinding, invoice: Row, delivery: Row) {
+  const {currency, posting_date: issueDate, due_date: dueDate} = invoice
+  if (invoice.docstatus !== 1 || invoice.is_return !== 0 || invoice.return_against
+    || invoice.company !== expected.company || invoice.customer !== expected.customer
+    || (currency !== 'CAD' && currency !== 'USD') || !isDate(issueDate) || !isDate(dueDate)
+    || invoice.net_total !== invoice.grand_total || ![invoice.total_taxes_and_charges, invoice.discount_amount,
+      invoice.rounding_adjustment].every(amount => amount === 0)
+    || !Array.isArray(invoice.taxes) || invoice.taxes.length
+    || !Array.isArray(invoice.items) || !invoice.items.length || invoice.items.length > 500) return
+
+  const deliveries = new Map<string, Row>()
+  for (const line of delivery.items as Row[]) {
+    if (typeof line.name !== 'string' || deliveries.has(line.name)) return
+    deliveries.set(line.name, line)
+  }
+  const lineIds = new Set<string>()
+  let total = 0n
+  const lines = []
+  for (const line of invoice.items) {
+    if (!isObject(line) || typeof line.name !== 'string' || !reference.test(line.name) || lineIds.has(line.name)
+      || typeof line.dn_detail !== 'string' || line.delivery_note !== expected.deliveryNote
+      || line.sales_order !== expected.salesOrder || typeof line.item_code !== 'string' || !businessReference.test(line.item_code)
+      || typeof line.uom !== 'string' || !businessReference.test(line.uom) || line.amount !== line.net_amount
+      || (line.discount_amount !== undefined && line.discount_amount !== 0)) return
+    const delivered = deliveries.get(line.dn_detail)
+    if (!delivered || delivered.so_detail !== line.so_detail || delivered.item_code !== line.item_code) return
+    const quantity = scaled(line.qty, 6)
+    const deliveredQuantity = scaled(delivered.qty, 6)
+    const price = scaled(line.rate, 2)
+    const amount = scaled(line.amount, 2)
+    if (quantity <= 0n || quantity > deliveredQuantity || price < 0n || amount < 0n
+      || quantity * price !== amount * 1_000_000n) return
+    deliveries.delete(line.dn_detail)
+    lineIds.add(line.name)
+    total += amount
+    lines.push({lineId: line.name, itemId: line.item_code, quantity: String(line.qty), unit: line.uom,
+      unitPrice: (line.rate as number).toFixed(2), lineAmount: (line.amount as number).toFixed(2)})
+  }
+  if (total !== scaled(invoice.grand_total, 2)) return
+  return {invoiceId: expected.salesInvoice, issueDate, dueDate, currency,
+    payableAmount: (invoice.grand_total as number).toFixed(2), lines}
+}
+
+function isDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return false
+  const date = new Date(value)
+  return Number.isFinite(date.valueOf()) && date.toISOString().startsWith(value + 'T')
+}
+
+function scaled(value: unknown, places: number): bigint {
+  if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) >= 1e9
+    || Number(value.toFixed(places)) !== value) throw new Error('Unsupported ERPNext amount.')
+  return BigInt(value.toFixed(places).replace('.', ''))
 }
 
 function validDelivery(expected: ErpNextDeliveryBinding, order: Row, delivery: Row): boolean {
