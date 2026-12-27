@@ -383,3 +383,20 @@ The shared transport verifies the wallet's JWT proof. EU Age Verification
 interoperability also needs the applicable wallet-attestation checks, issuer
 certificate trust and a verifier that checks the requested result.
 [EU Age Verification Profile](https://docs.ageverification.dev/av-doc-technical-specification/docs/annexes/annex-A/annex-A-av-profile/)
+
+
+## ERPNext sales invoice evidence
+
+The server-side ERPNext evidence reader can use `readSalesInvoice` to
+resolve a submitted Sales Invoice, its Sales Order and Delivery Note,
+and the exact private PDF attached to the invoice. A trusted installation
+supplies the approved company, buyer, record references and PDF content
+identifier. The reader uses its read-only credential and verifies the
+invoice lines against the delivered order lines before reading the PDF.
+
+The invoice projection currently supports simple CAD or USD invoices
+without taxes, discounts or rounding adjustments. ERP unit labels and
+counterparty references require explicit mapping at the accounting
+boundary. The reader does not issue invoices or produce a tax-compliant
+electronic invoice. Issuer signing, independent delivery acceptance and
+the accountant's authority to create a draft remain separate.
