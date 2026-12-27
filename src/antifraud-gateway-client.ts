@@ -256,12 +256,34 @@ function requireSectionId(id: string): void {
 
 const educationPath = '/v1/document-index/education-booklets'
 export const educationBookletMediaType = 'application/vnd.antifraud.education-booklet+json'
+export const agreementOfflineMediaType = 'application/vnd.antifraud.agreement-offline+json'
 const educationTypes = new Set(['degree', 'certificate', 'licence', 'accreditation', 'training'])
 const maximumEducationPackageBytes = 45 * 1024 * 1024
 
 const agreementPath = '/v1/document-index/agreements'
 const agreementRef = /^[^\s\p{Cc}]{1,256}$/u
 const detachedProof = /^[A-Za-z0-9_-]+\.\.[A-Za-z0-9_-]+$/u
+
+async function readProtectedAttachment(response: Response, mediaType: string, maximumBytes: number, label: string):
+  Promise<Readonly<{body: ReadableStream<Uint8Array>; size: number}>> {
+  const size = Number(response.headers.get('content-length'))
+  if (!response.body || response.headers.get('content-type') !== mediaType
+    || !Number.isSafeInteger(size) || size <= 0 || size > maximumBytes) {
+    await response.body?.cancel().catch(() => undefined)
+    throw new Error(`Invalid Gateway ${label} attachment.`)
+  }
+  let read = 0
+  return {size, body: response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      read += chunk.byteLength
+      if (read > size) throw new Error(`Invalid ${label} attachment size.`)
+      controller.enqueue(chunk)
+    },
+    flush() {
+      if (read !== size) throw new Error(`Incomplete ${label} attachment.`)
+    },
+  }))}
+}
 
 function parseAgreementInvitation(value: unknown): AgreementInvitation {
   if (!value || typeof value !== 'object') throw new Error('Invalid Gateway agreement invitation.')
@@ -751,23 +773,15 @@ export class AntifraudGatewayClient {
       || versions.some(version => typeof version !== 'string')) throw new TypeError('Invalid education booklet selection.')
     versions.forEach(assertSha3_384EvidenceContentId)
     const response = await this.#requestProtectedDocument(educationPath, 'POST', {credentialVersions: versions}, 'education booklet')
-    const size = Number(response.headers.get('content-length'))
-    if (!response.body || response.headers.get('content-type') !== educationBookletMediaType
-      || !Number.isSafeInteger(size) || size <= 0 || size > maximumEducationPackageBytes) {
-      await response.body?.cancel().catch(() => undefined)
-      throw new Error('Invalid Gateway education booklet attachment.')
-    }
-    let read = 0
-    return {size, body: response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        read += chunk.byteLength
-        if (read > size) throw new Error('Invalid education booklet attachment size.')
-        controller.enqueue(chunk)
-      },
-      flush() {
-        if (read !== size) throw new Error('Incomplete education booklet attachment.')
-      },
-    }))}
+    return readProtectedAttachment(response, educationBookletMediaType, maximumEducationPackageBytes, 'education booklet')
+  }
+
+  async downloadAgreementOfflinePackage(manifestVersion: string) {
+    assertSha3_384EvidenceContentId(manifestVersion)
+    const response = await this.#requestProtectedDocument(
+      `${agreementPath}/${manifestVersion}/offline-package`, 'GET', undefined, 'agreement approval',
+    )
+    return readProtectedAttachment(response, agreementOfflineMediaType, 12 * 1024 * 1024, 'agreement')
   }
 
   async listAgreementInvitations(after?: string): Promise<Readonly<{

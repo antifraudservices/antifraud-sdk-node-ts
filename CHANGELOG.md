@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Stream a scoped, size-checked offline agreement download through the
+  existing same-origin agreement backend route.
+
 - Read a submitted ERPNext sales invoice through its approved order and
   delivery bindings. Return the matching private PDF and bounded invoice
   data for a simple CAD or USD accounting draft.
