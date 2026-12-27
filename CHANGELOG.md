@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Create, list and revoke a future invoice authorization by its exact reference invoice through the authenticated Gateway client.
+
 - Discover authorized PDF and UBL invoice pairs and recheck both grants around draft preparation.
 
 - Preserve the Gateway export permission only for completed agreement invitations.
