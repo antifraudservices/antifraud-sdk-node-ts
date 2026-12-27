@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve the Gateway export permission only for completed agreement invitations.
+
 - Stream a scoped, size-checked offline agreement download through the
   existing same-origin agreement backend route.
 
