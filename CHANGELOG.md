@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Provide a shared same-origin portal route for creating, recovering and withdrawing exact-invoice standing authorizations.
+
 - Create, list and revoke a future invoice authorization by its exact reference invoice through the authenticated Gateway client.
 
 - Discover authorized PDF and UBL invoice pairs and recheck both grants around draft preparation.
