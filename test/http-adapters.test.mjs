@@ -617,6 +617,12 @@ test('reads only a proof receipt for the requested disclosure and exact invoice 
   assert.deepEqual(await sdk.checkDisclosedInvoiceProof(entry), verified)
   payload = {...verified, acceptedFulfillmentOriginals: 1}
   assert.deepEqual(await sdk.checkDisclosedInvoiceProof(entry), payload)
+  await assert.rejects(sdk.checkDisclosedInvoiceProof(entry, true), /invoice proof receipt/)
+  payload = {...payload, representation: 'receipt'}
+  await assert.rejects(sdk.checkDisclosedInvoiceProof(entry, true), /invoice proof receipt/)
+  payload = {...payload, representation: 'invoice-ubl'}
+  await assert.rejects(sdk.checkDisclosedInvoiceProof(entry), /invoice proof receipt/)
+  assert.deepEqual(await sdk.checkDisclosedInvoiceProof(entry, true), payload)
   for (const state of ['no-proof', 'unavailable', 'verification-failed']) {
     payload = {status: state, artifactId: entry.artifactId}
     assert.deepEqual(await sdk.checkDisclosedInvoiceProof(entry), payload)
