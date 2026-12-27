@@ -201,6 +201,7 @@ export type AgreementInvitation = Readonly<{
   status: 'ready' | 'waiting' | 'signed' | 'complete'
   signedCount: number
   requiredCount: number
+  canExportOffline?: true
 }>
 
 const agreementCursor = /^[0-9a-f]{64}$/u
@@ -287,18 +288,20 @@ async function readProtectedAttachment(response: Response, mediaType: string, ma
 
 function parseAgreementInvitation(value: unknown): AgreementInvitation {
   if (!value || typeof value !== 'object') throw new Error('Invalid Gateway agreement invitation.')
-  const {agreementReference, manifestVersion, signing, status, signedCount, requiredCount} = value as Partial<AgreementInvitation>
+  const {agreementReference, manifestVersion, signing, status, signedCount, requiredCount, canExportOffline} = value as Partial<AgreementInvitation>
   if (typeof agreementReference !== 'string' || !agreementRef.test(agreementReference) || typeof manifestVersion !== 'string'
     || (signing !== 'independent' && signing !== 'ordered')
     || (status !== 'ready' && status !== 'waiting' && status !== 'signed' && status !== 'complete')
     || typeof signedCount !== 'number' || !Number.isInteger(signedCount) || signedCount < 0
     || typeof requiredCount !== 'number' || !Number.isInteger(requiredCount) || requiredCount < 2 || requiredCount > 16
     || signedCount > requiredCount || (status === 'complete') !== (signedCount === requiredCount)
+    || (canExportOffline !== undefined && (canExportOffline !== true || status !== 'complete'))
     || (status === 'waiting' && signing !== 'ordered') || (status === 'signed' && signedCount < 1)) {
     throw new Error('Invalid Gateway agreement invitation.')
   }
   assertSha3_384EvidenceContentId(manifestVersion)
-  return {agreementReference, manifestVersion, signing, status, signedCount, requiredCount}
+  return {agreementReference, manifestVersion, signing, status, signedCount, requiredCount,
+    ...(canExportOffline ? {canExportOffline} : {})}
 }
 
 function decodeProtectedDocumentBytes(value: unknown, limit: number): Uint8Array {

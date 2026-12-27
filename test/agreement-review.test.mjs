@@ -1,4 +1,4 @@
-// Flow contract: fetch an agreement's reviewed bytes through the scoped BFF, verify the original, and require the same signing payload at approval. Only the trusted current wallet connection is invoked. Reject cross-origin requests, changed payloads, wrong originals, extra authority fields and invalid Gateway receipts. Download a completed agreement only through the authenticated same-origin route and forward the bounded private attachment.
+// Flow contract: fetch an agreement's reviewed bytes through the scoped BFF, verify the original, and require the same signing payload at approval. Only the trusted current wallet connection is invoked. Reject cross-origin requests, changed payloads, wrong originals, extra authority fields and invalid Gateway receipts. Preserve only a valid export permission for a completed inbox item. Download a completed agreement only through the authenticated same-origin route and forward the bounded private attachment.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -104,6 +104,11 @@ test('lists only safe addressed invitation summaries with a scoped continuation'
   const valid = await request('inbox=1&after=' + after)
   assert.equal(valid.status, 200)
   assert.deepEqual(await valid.json(), {entries: [entry], nextCursor})
+  const complete = {...entry, status: 'complete', signedCount: 2, canExportOffline: true}
+  current = {entries: [complete], nextCursor}
+  assert.deepEqual(await (await request('inbox=1&after=' + after)).json(), {entries: [complete], nextCursor})
+  current = {entries: [{...entry, canExportOffline: true}], nextCursor}
+  assert.equal((await request('inbox=1&after=' + after)).status, 502)
   current = {entries: [{...entry, status: 'complete'}], nextCursor}
   assert.equal((await request('inbox=1&after=' + after)).status, 502)
 })
