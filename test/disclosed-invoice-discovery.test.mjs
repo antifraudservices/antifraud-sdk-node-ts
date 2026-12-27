@@ -1,4 +1,4 @@
-// Flow contract: an accounting installation discovers complete invoice pairs from the scoped Gateway list alone. A signed PDF and UBL must share the source, version and evaluated receiver policy. Expired grants, ambiguous pairs and unrelated files are omitted, while session failures stop discovery. Preparing the draft rechecks both grants and the original bytes before returning data to the ERP.
+// Flow contract: an accounting installation discovers complete invoice pairs from the scoped Gateway list alone. A signed PDF and UBL must share the source, version and evaluated receiver policy. Expired grants, ambiguous pairs and unrelated files are omitted, while session failures stop discovery. Discovery follows bounded, installation-scoped pages even when a page has no eligible items. Preparing the draft rechecks both grants and the original bytes before returning data to the ERP.
 import assert from 'node:assert/strict'
 import {createHash, randomUUID} from 'node:crypto'
 import test from 'node:test'
@@ -25,7 +25,7 @@ function entry(bytes, representation, manifestVersion = version, sourceOrganizat
     proof: {artifactId, status: 'verified', manifestVersion, representation, acceptedFulfillmentOriginals: 1}, bytes}
 }
 
-function fixture(rows) {
+function fixture(rows, discover) {
   let fileReads = 0
   const missing = new Set()
   let denied = false
@@ -39,7 +39,7 @@ function fixture(rows) {
       if (denied) return new Response(null, {status: 401})
       const url = new URL(target)
       const [, , , id, action] = url.pathname.split('/')
-      if (!id) return Response.json({items: rows.map(row => row.grant)})
+      if (!id) return discover ? discover(url) : Response.json({items: rows.map(row => row.grant)})
       const row = rows.find(candidate => candidate.grant.id === id)
       if (!row || missing.has(id)) return new Response(null, {status: 404})
       if (action === 'verification') {
@@ -97,4 +97,41 @@ test('refuses conflicting representations and rechecks authorization after both 
   assert.deepEqual(Buffer.from(draft.ubl.bytes), xml)
   afterFile(() => missing.add(second.grant.id))
   await assert.rejects(sdk.readDisclosedInvoiceForDraft(client, pair), {status: 404})
+})
+
+
+test('follows an empty accounting page and pairs representations filed on different pages', async () => {
+  const first = entry(pdf, 'invoice-pdf')
+  const second = entry(xml, 'invoice-ubl')
+  const cursors = ['a'.repeat(64) + '.' + 'b'.repeat(64), 'c'.repeat(64) + '.' + 'd'.repeat(64)]
+  const pages = []
+  const {client} = fixture([first, second], url => {
+    assert.equal(url.searchParams.get('page'), '1')
+    const cursor = url.searchParams.get('cursor')
+    pages.push(cursor)
+    if (!cursor) return Response.json({items: [], nextCursor: cursors[0]})
+    if (cursor === cursors[0]) return Response.json({items: [first.grant], nextCursor: cursors[1]})
+    assert.equal(cursor, cursors[1])
+    return Response.json({items: [second.grant]})
+  })
+  const result = await sdk.discoverDisclosedInvoicePairs(client)
+  assert.deepEqual(result.map(pair => [pair.pdf.id, pair.ubl.id]), [[first.grant.id, second.grant.id]])
+  assert.deepEqual(pages, [null, ...cursors])
+  const draft = await sdk.readDisclosedInvoiceForDraft(client, result[0])
+  assert.equal(draft.invoice.invoiceId, 'INVOICE-42')
+})
+
+
+test('supports an older Gateway and refuses nonadvancing pages', async () => {
+  const rows = [entry(pdf, 'invoice-pdf'), entry(xml, 'invoice-ubl')]
+  const calls = []
+  const {client: legacy} = fixture(rows, url => {
+    calls.push(url.search)
+    return url.search ? new Response(null, {status: 400}) : Response.json({items: rows.map(row => row.grant)})
+  })
+  assert.equal((await sdk.discoverDisclosedInvoicePairs(legacy)).length, 1)
+  assert.deepEqual(calls, ['?page=1', ''])
+  const cursor = 'b'.repeat(64) + '.' + 'f'.repeat(64)
+  const {client: repeating} = fixture(rows, () => Response.json({items: [], nextCursor: cursor}))
+  await assert.rejects(sdk.discoverDisclosedInvoicePairs(repeating), /repeated an accounting disclosure cursor/u)
 })
