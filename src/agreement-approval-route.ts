@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto'
 import {readDocumentPortalJson} from './document-portal-json.js'
 import {
-  AntifraudGatewayClient, GatewayProtectedRequestError, type AgreementSigningRequest,
+  AntifraudGatewayClient, GatewayProtectedRequestError, agreementOfflineMediaType, type AgreementSigningRequest,
 } from './antifraud-gateway-client.js'
 
 export type ReviewedAgreementSigningIntent = Omit<AgreementSigningRequest, 'original'>
@@ -56,6 +56,16 @@ export function createAgreementApprovalRoute(config: AgreementPortalConfiguratio
           return answer(await sdk.listAgreementInvitations(after ?? undefined), 200)
         }
         const version = url.searchParams.get('version')
+        if (url.searchParams.has('offline')) {
+          if (!version || !versionShape.test(version) || url.searchParams.get('offline') !== '1'
+            || [...url.searchParams].length !== 2) return answer({error: 'Invalid agreement download.'}, 400)
+          const {body, size} = await sdk.downloadAgreementOfflinePackage(version)
+          return new Response(body, {headers: {
+            'content-type': agreementOfflineMediaType, 'content-length': String(size),
+            'content-disposition': 'attachment; filename="agreement-offline.json"', 'cache-control': 'no-store',
+            'x-content-type-options': 'nosniff',
+          }})
+        }
         const original = url.searchParams.get('original')
         if (!version || !versionShape.test(version) || (original !== null && original !== '1')
           || [...url.searchParams].length !== (original ? 2 : 1)) return answer({error: 'Invalid agreement review.'}, 400)

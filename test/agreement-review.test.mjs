@@ -1,4 +1,4 @@
-// Flow contract: fetch an agreement's reviewed bytes through the scoped BFF, verify the original, and require the same signing payload at approval. Only the trusted current wallet connection is invoked. Reject cross-origin requests, changed payloads, wrong originals, extra authority fields and invalid Gateway receipts.
+// Flow contract: fetch an agreement's reviewed bytes through the scoped BFF, verify the original, and require the same signing payload at approval. Only the trusted current wallet connection is invoked. Reject cross-origin requests, changed payloads, wrong originals, extra authority fields and invalid Gateway receipts. Download a completed agreement only through the authenticated same-origin route and forward the bounded private attachment.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -106,4 +106,38 @@ test('lists only safe addressed invitation summaries with a scoped continuation'
   assert.deepEqual(await valid.json(), {entries: [entry], nextCursor})
   current = {entries: [{...entry, status: 'complete'}], nextCursor}
   assert.equal((await request('inbox=1&after=' + after)).status, 502)
+})
+
+
+test('streams the offline agreement with only the authorized source credential', async () => {
+  const mediaType = 'application/vnd.antifraud.agreement-offline+json'
+  const bytes = Buffer.from('{"profile":"offline-agreement-package-v1"}')
+  const headers = {'content-type': mediaType, 'content-length': String(bytes.byteLength)}
+  let response = () => new Response(bytes, {headers})
+  const route = sdk.createAgreementApprovalRoute({
+    portalOrigin: portal, gatewayEndpoint: gateway,
+    resolveSession: async cookie => cookie === 'session=owner' ? {gatewayAccessToken: 'scoped'} : undefined,
+    fetch: async (target, init) => {
+      assert.equal(new URL(target).pathname, '/v1/document-index/agreements/' + version + '/offline-package')
+      assert.equal(init.redirect, 'error')
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer scoped')
+      return response()
+    },
+  })
+  const download = (query = '', site = 'same-origin') => route(new Request(
+    portal + '/api/documents/agreements?offline=1&version=' + version + query,
+    {headers: {'sec-fetch-site': site, cookie: 'session=owner'}}))
+  assert.equal((await download('', 'cross-site')).status, 403)
+  assert.equal((await download('&original=1')).status, 400)
+  const result = await download()
+  assert.equal(result.status, 200)
+  assert.equal(result.headers.get('cache-control'), 'no-store')
+  assert.equal(result.headers.get('content-disposition'), 'attachment; filename="agreement-offline.json"')
+  assert.deepEqual(Buffer.from(await result.arrayBuffer()), bytes)
+  response = () => new Response(null, {status: 403})
+  assert.equal((await download()).status, 403)
+  response = () => new Response(bytes, {headers: {...headers, 'content-length': String(bytes.byteLength - 1)}})
+  await assert.rejects((await download()).arrayBuffer(), /Invalid agreement attachment size/u)
+  response = () => new Response(bytes, {headers: {...headers, 'content-type': 'text/html'}})
+  assert.equal((await download()).status, 502)
 })
