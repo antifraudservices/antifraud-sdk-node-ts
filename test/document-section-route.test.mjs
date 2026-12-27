@@ -1,9 +1,10 @@
-// Flow contract: the same-origin portal preserves approved catalog labels, files and lists governed originals through the authenticated SDK, then releases only bytes matching the selected version. The session owns provider choices and the browser cannot supply organization authority.
+// Flow contract: the same-origin portal preserves approved catalog labels, reports validated upload refusals, files and lists governed originals through the authenticated SDK, then releases only bytes matching the selected version. The session owns provider choices and the browser cannot supply organization authority.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
 import {buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
 import * as sdk from '../dist/index.js'
+import {createDocumentSectionPortalClient} from '../dist/document-section-browser.js'
 
 const portal = 'https://portal.example'
 const gateway = 'https://gateway.example'
@@ -20,6 +21,7 @@ const entry = {entryId, artifactId, documentReference, classification, origin: '
 test('serves the catalog, an exact upload and link, and a digest-verified private download', async () => {
   let calls = 0
   let replaced = false
+  let uploadFailure
   const handler = sdk.createDocumentSectionRoute({
     portalOrigin: portal, gatewayEndpoint: gateway,
     resolveSession: async cookie => cookie === 'session=holder'
@@ -38,6 +40,7 @@ test('serves the catalog, an exact upload and link, and a digest-verified privat
         assert.deepEqual(Buffer.from(attachment.data.base64, 'base64url'), pdf)
         assert.equal(document.documents[0].id, documentReference)
         assert.equal(document.documents[0].additionalType, classification)
+        if (uploadFailure) return Response.json({error: 'Private scanner diagnostic'}, uploadFailure)
         return Response.json({...entry, privateValue: 'private'}, {status: 201})
       }
       if (url.pathname === root + '/agreements/links') {
@@ -80,6 +83,13 @@ test('serves the catalog, an exact upload and link, and a digest-verified privat
   assert.equal(uploaded.status, 201)
   assert.deepEqual(await uploaded.json(), {entry})
   assert.equal((await post('Not a PDF', headers)).status, 415)
+  uploadFailure = {status: 422, headers: {'x-antifraud-upload-reason': 'file-rejected'}}
+  const rejected = await post(pdf, headers)
+  assert.equal(rejected.status, 422)
+  assert.equal(rejected.headers.get('x-antifraud-upload-reason'), 'file-rejected')
+  assert.deepEqual(await rejected.json(), {error: 'This file did not pass the safety check.'})
+  uploadFailure = undefined
+
   const savedLink = await post(JSON.stringify(link), json)
   assert.equal(savedLink.status, 201)
   assert.equal((await savedLink.json()).entry.origin, 'linked')
@@ -92,4 +102,17 @@ test('serves the catalog, an exact upload and link, and a digest-verified privat
   assert.deepEqual(Buffer.from(await recovered.arrayBuffer()), pdf)
   replaced = true
   assert.equal((await get(download)).status, 502)
+})
+
+test('browser upload surfaces a recognized refusal without trusting a remote error body', async () => {
+  const file = new File([pdf], 'safe.pdf', {type: 'application/pdf'})
+  const selection = {documentReference, classification}
+  const makeClient = status => createDocumentSectionPortalClient(async (_url, init) => {
+    assert.equal(init.method, 'POST')
+    return Response.json({error: 'Private scanner diagnostic'}, {status, headers: {'x-antifraud-upload-reason': 'quota-limit'}})
+  }, '/api/documents/sections')
+  await assert.rejects(makeClient(409).upload('agreements', selection, file), {
+    name: 'DocumentUploadAdmissionError', message: 'Your document storage limit has been reached.',
+  })
+  await assert.rejects(makeClient(422).upload('agreements', selection, file), /could not complete/)
 })

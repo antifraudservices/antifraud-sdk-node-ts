@@ -1,3 +1,4 @@
+import {readDocumentUploadRejection} from './document-upload-feedback.js'
 import type {DocumentSectionSummary, SectionDocumentEntry} from './antifraud-gateway-client.js'
 
 type Catalog = Readonly<{
@@ -13,9 +14,13 @@ export function createDocumentSectionPortalClient(transport: typeof fetch, endpo
     return endpoint + '?' + new URLSearchParams(params).toString()
   }
 
-  async function json<T>(url: string, init?: RequestInit): Promise<T> {
+  async function json<T>(url: string, init?: RequestInit, upload = false): Promise<T> {
     const response = await transport(url, {...init, credentials: 'same-origin', cache: 'no-store', redirect: 'error'})
-    if (!response.ok) throw new Error('The document section request could not complete.')
+    if (!response.ok) {
+      const rejection = upload && readDocumentUploadRejection(response)
+      await response.body?.cancel().catch(() => undefined)
+      throw rejection || new Error('The document section request could not complete.')
+    }
     return response.json() as Promise<T>
   }
 
@@ -27,7 +32,7 @@ export function createDocumentSectionPortalClient(transport: typeof fetch, endpo
         method: 'POST', body: file,
         headers: {'content-type': file.type || 'application/octet-stream', 'x-document-reference': selection.documentReference,
           'x-document-classification': selection.classification, 'x-document-filename': file.name.replace(/[^A-Za-z0-9_(). -]/gu, '_').slice(0, 160)},
-      })
+      }, true)
       return entry
     },
     async link(section: string, selection: Selection & Readonly<{providerReference: string; providerDocumentReference: string}>) {
