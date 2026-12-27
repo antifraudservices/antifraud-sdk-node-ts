@@ -217,7 +217,8 @@ export type EducationBookletItem = Readonly<{
 
 export type DocumentSectionSummary = Readonly<{
   id: string
-  classifications: readonly Readonly<{id: string; mediaTypes: readonly string[]}>[]
+  label?: string
+  classifications: readonly Readonly<{id: string; label?: string; mediaTypes: readonly string[]}>[]
   read: boolean
   write: boolean
 }>
@@ -233,6 +234,7 @@ export type SectionDocumentEntry = Readonly<{
 }>
 
 const sectionPath = '/v1/document-index/sections'
+const documentCatalogLabel = /^(?!\s*$)[^\p{Cc}]{1,180}$/u
 export const documentSectionId = /^[a-z][a-z0-9-]{0,63}$/u
 export const documentSectionEntryId = /^[0-9a-f]{64}$/u
 const documentIndexReference = /^[^\s\p{Cc}]{1,256}$/u
@@ -747,9 +749,11 @@ export class AntifraudGatewayClient {
           || type.mediaTypes.some(media => typeof media !== 'string' || !documentMediaType.test(media))) {
           throw new Error('Invalid Gateway document classification.')
         }
-        return {id: type.id, mediaTypes: type.mediaTypes}
+        const label = typeof type.label === 'string' && documentCatalogLabel.test(type.label) ? type.label : undefined
+        return {id: type.id, mediaTypes: type.mediaTypes, ...(label === undefined ? {} : {label})}
       })
-      return {id: value.id, classifications, read: value.read, write: value.write}
+      const label = typeof value.label === 'string' && documentCatalogLabel.test(value.label) ? value.label : undefined
+      return {id: value.id, classifications, read: value.read, write: value.write, ...(label === undefined ? {} : {label})}
     })
   }
 

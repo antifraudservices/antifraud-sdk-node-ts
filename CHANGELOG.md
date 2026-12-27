@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Validate and preserve approved document catalog labels through the portal route.
+
 - Provide a shared same-origin portal route for creating, recovering and withdrawing exact-invoice standing authorizations.
 
 - Create, list and revoke a future invoice authorization by its exact reference invoice through the authenticated Gateway client.

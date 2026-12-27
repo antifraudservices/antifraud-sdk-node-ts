@@ -1,4 +1,4 @@
-// Flow contract: the same-origin portal files and lists governed originals through the authenticated SDK, then releases only bytes matching the selected version. The session owns provider choices and the browser cannot supply organization authority.
+// Flow contract: the same-origin portal preserves approved catalog labels, files and lists governed originals through the authenticated SDK, then releases only bytes matching the selected version. The session owns provider choices and the browser cannot supply organization authority.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -31,7 +31,7 @@ test('serves the catalog, an exact upload and link, and a digest-verified privat
       assert.equal(init.redirect, 'error')
       assert.equal(new Headers(init.headers).get('authorization'), 'Bearer holder-token')
       if (url.pathname === root) return Response.json({sections: [
-        {id: 'agreements', classifications: [{id: classification, mediaTypes: ['application/pdf']}], read: true, write: true, tenant: 'private'},
+        {id: 'agreements', label: 'Signed agreements', classifications: [{id: classification, label: 'Signed business record', mediaTypes: ['application/pdf']}], read: true, write: true, tenant: 'private'},
       ]})
       if (url.pathname === root + '/agreements/uploads') {
         const {attachment, document} = JSON.parse(init.body)
@@ -72,6 +72,8 @@ test('serves the catalog, an exact upload and link, and a digest-verified privat
   const catalog = await (await get()).json()
   assert.deepEqual(catalog.providers, [{reference: 'provider:one', label: 'Approved provider'}])
   assert.equal('tenant' in catalog.sections[0], false)
+  assert.equal(catalog.sections[0].label, 'Signed agreements')
+  assert.equal(catalog.sections[0].classifications[0].label, 'Signed business record')
   const headers = {'content-type': 'application/pdf', 'x-document-reference': documentReference,
     'x-document-classification': classification}
   const uploaded = await post(pdf, headers)
