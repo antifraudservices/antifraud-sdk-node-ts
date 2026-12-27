@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Share exact invoice upload confirmation and user-safe quota and file scan feedback across the portals.
+
 - Validate and preserve approved document catalog labels through the portal route.
 
 - Provide a shared same-origin portal route for creating, recovering and withdrawing exact-invoice standing authorizations.

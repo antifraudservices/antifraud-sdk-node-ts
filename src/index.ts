@@ -31,3 +31,5 @@ export * from './invoice-issuance-route.js'
 export * from './disclosed-invoice-discovery.js'
 
 export * from './standing-invoice-portal-route.js'
+
+export * from './invoice-upload.js'
