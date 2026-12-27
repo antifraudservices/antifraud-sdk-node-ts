@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reuse invoice upload admission feedback for governed document sections, including the browser client.
+
 - Share exact invoice upload confirmation and user-safe quota and file scan feedback across the portals.
 
 - Validate and preserve approved document catalog labels through the portal route.

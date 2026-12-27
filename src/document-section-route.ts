@@ -1,3 +1,4 @@
+import {DocumentUploadAdmissionError, documentUploadReasonHeader} from './document-upload-feedback.js'
 import {isAbsolute} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {
@@ -77,6 +78,10 @@ export function createDocumentSectionRoute(config: SectionPortalConfiguration) {
       if (!section || !documentSectionId.test(section) || params.getAll('section').length !== 1) return invalid()
       return reading ? await readSection(sdk, section, params) : await fileSection(sdk, session, section, params, request)
     } catch (error) {
+      if (error instanceof DocumentUploadAdmissionError) {
+        return Response.json({error: error.message}, {status: error.status,
+          headers: {'cache-control': 'no-store', [documentUploadReasonHeader]: error.reason}})
+      }
       const status = error instanceof GatewayProtectedRequestError && [400, 401, 403, 404, 409].includes(error.status)
         ? error.status : 502
       return answer({error: 'The document section request could not complete.'}, status)

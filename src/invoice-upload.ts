@@ -1,22 +1,10 @@
+import {DocumentUploadAdmissionError, readDocumentUploadRejection} from './document-upload-feedback.js'
 import {randomUUID} from 'node:crypto'
 import {AntifraudGatewayClient, prepareConfidentialArtifactUpload, type GatewayClientOptions} from './antifraud-gateway-client.js'
 
 export const invoiceClassification = 'https://schema.org/Invoice'
 export const invoiceArtifactReference = /^z[1-9A-HJ-NP-Za-km-z]{60,79}$/u
 type InvoiceUploadFile = Readonly<{bytes: Uint8Array; mediaType: string; extension: string}>
-
-const rejections = new Map([
-  ['quota-limit', {status: 409, message: 'Your document storage limit has been reached.'}],
-  ['file-rejected', {status: 422, message: 'This file did not pass the safety check.'}],
-  ['file-check-unavailable', {status: 503, message: 'The file safety check is temporarily unavailable. Try again later.'}],
-  ['quota-unavailable', {status: 503, message: 'Document storage is temporarily unavailable. Try again later.'}],
-])
-
-class InvoiceAdmissionError extends Error {
-  constructor(readonly status: number, message: string) {
-    super(message)
-  }
-}
 
 export function readInvoiceIndexEntry(value: unknown) {
   if (!value || typeof value !== 'object') return undefined
@@ -31,11 +19,10 @@ export async function uploadInvoiceOriginal(file: InvoiceUploadFile, options: Ga
   const {bytes, mediaType, extension} = file
   const client = new AntifraudGatewayClient({...options, async fetch(url, init) {
     const response = await (options.fetch ?? globalThis.fetch)(url, init)
-    const reason = init?.method === 'POST' && !response.ok ? response.headers.get('x-antifraud-upload-reason') : null
-    const rejection = reason && rejections.get(reason)
-    if (rejection && rejection.status === response.status) {
+    const rejection = init?.method === 'POST' && readDocumentUploadRejection(response)
+    if (rejection) {
       await response.body?.cancel().catch(() => undefined)
-      throw new InvoiceAdmissionError(rejection.status, rejection.message)
+      throw rejection
     }
     return response
   }})
@@ -57,7 +44,7 @@ export async function uploadInvoiceOriginal(file: InvoiceUploadFile, options: Ga
     if (!Buffer.from(stored.bytes).equals(bytes)) throw new Error('Original mismatch.')
     return {status: 201, body: {artifactId: expectedId, fileSize: stored.bytes.byteLength}}
   } catch (error) {
-    if (error instanceof InvoiceAdmissionError) return {status: error.status, body: {error: error.message}}
+    if (error instanceof DocumentUploadAdmissionError) return {status: error.status, body: {error: error.message}}
     return {status: 502, body: {error: 'The Gateway did not confirm the original.'}}
   }
 }

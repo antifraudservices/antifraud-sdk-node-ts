@@ -1,3 +1,4 @@
+import {readDocumentUploadRejection} from './document-upload-feedback.js'
 import type {CredentialPresentationSubmission, CredentialPresentationVerificationResult, GaiaXComplianceSubmission} from 'antifraud-data-utils-ts/verification-contracts'
 import {validatePresentationSubmission, validateGaiaXSubmission, parsePresentationReceipt, parseGaiaXSummary, type GaiaXComplianceVerificationSummary} from './gateway-verification-response.js'
 export type {GaiaXComplianceVerificationSummary} from './gateway-verification-response.js'
@@ -44,7 +45,7 @@ export type ServiceBookingDecisionReceipt = Readonly<{
 }>
 
 export class GatewayProtectedRequestError extends Error {
-  constructor(operation: 'verification' | 'booking decision' | 'document disclosure' | 'linked document registration' | 'agreement approval' | 'education booklet' | 'document sections' | 'fulfillment acceptance' | 'invoice issuance', readonly status: number) {
+  constructor(operation: 'verification' | 'booking decision' | 'document disclosure' | 'linked document registration' | 'agreement approval' | 'education booklet' | 'document sections' | 'document section upload' | 'fulfillment acceptance' | 'invoice issuance', readonly status: number) {
     super(`Gateway ${operation} failed with HTTP ${status}.`)
   }
 }
@@ -776,7 +777,7 @@ export class AntifraudGatewayClient {
     requireSectionId(section)
     const [document] = input.document.documents
     if (!document || input.document.documents.length !== 1) throw new TypeError('One document is required.')
-    const response = await this.#requestProtectedDocument(sectionPath + '/' + section + '/uploads', 'POST', input, 'document sections')
+    const response = await this.#requestProtectedDocument(sectionPath + '/' + section + '/uploads', 'POST', input, 'document section upload')
     const entry = parseSectionEntry(await readProtectedDocumentJson(response, 4096))
     if (entry.origin !== 'uploaded' || entry.artifactId !== document.attachment.contentId || entry.documentReference !== document.id
       || entry.classification !== document.additionalType || entry.mediaType !== document.attachment.mediaType) {
@@ -1176,7 +1177,7 @@ export class AntifraudGatewayClient {
 
   async #requestProtectedDocument(
     path: string, method: 'GET' | 'POST' | 'DELETE', body?: object,
-    operation: 'document disclosure' | 'linked document registration' | 'agreement approval' | 'education booklet' | 'document sections' | 'fulfillment acceptance' | 'invoice issuance' = 'document disclosure',
+    operation: 'document disclosure' | 'linked document registration' | 'agreement approval' | 'education booklet' | 'document sections' | 'document section upload' | 'fulfillment acceptance' | 'invoice issuance' = 'document disclosure',
     pagination?: string | URLSearchParams,
   ): Promise<Response> {
     this.#requireProtectedEndpoint(path, operation)
@@ -1185,7 +1186,8 @@ export class AntifraudGatewayClient {
     const response = await this.#authorizedFetch(target, method, body, true)
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined)
-      throw new GatewayProtectedRequestError(operation, response.status)
+      const rejection = operation === 'document section upload' && readDocumentUploadRejection(response)
+      throw rejection || new GatewayProtectedRequestError(operation, response.status)
     }
     return response
   }
