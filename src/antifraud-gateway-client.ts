@@ -687,6 +687,22 @@ export class AntifraudGatewayClient {
     return payload.items.map(parseDocumentDisclosure)
   }
 
+  async listDocumentDisclosurePage(cursor?: string): Promise<Readonly<{
+    items: readonly DocumentDisclosure[]; nextCursor?: string
+  }>> {
+    const cursorShape = /^[0-9a-f]{64}\.[0-9a-f]{64}$/u
+    if (cursor !== undefined && !cursorShape.test(cursor)) throw new TypeError('Invalid document disclosure cursor.')
+    const query = new URLSearchParams({page: '1'})
+    if (cursor !== undefined) query.set('cursor', cursor)
+    const response = await this.#requestProtectedDocument(disclosurePath, 'GET', undefined, 'document disclosure', query)
+    const {items, nextCursor} = await readProtectedDocumentJson(response, 32 * 1024)
+    if (!Array.isArray(items) || items.length > 25
+      || (nextCursor !== undefined && (typeof nextCursor !== 'string' || !cursorShape.test(nextCursor)))) {
+      throw new Error('Invalid Gateway document disclosure page.')
+    }
+    return {items: items.map(parseDocumentDisclosure), ...(nextCursor ? {nextCursor} : {})}
+  }
+
   async readDisclosedArtifact(entry: Pick<DocumentDisclosure, 'id' | 'artifactId'>, maximumBytes?: number): Promise<OriginalArtifact> {
     const {id, artifactId} = entry
     requireDisclosureIdentifier(id)

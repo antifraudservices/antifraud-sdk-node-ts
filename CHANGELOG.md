@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Discover complete accounting invoice pairs and confirm draft access across bounded Gateway disclosure pages.
+
 - Reuse invoice upload admission feedback for governed document sections, including the browser client.
 
 - Share exact invoice upload confirmation and user-safe quota and file scan feedback across the portals.

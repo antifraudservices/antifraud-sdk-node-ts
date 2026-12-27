@@ -4,6 +4,7 @@ import {
 import {readUblInvoiceForDraft} from './ubl-invoice.js'
 
 type DiscoveryClient = Pick<AntifraudGatewayClient, 'listDocumentDisclosures' | 'checkDisclosedInvoiceProof'>
+  & Partial<Pick<AntifraudGatewayClient, 'listDocumentDisclosurePage'>>
 type Representation = 'invoice-pdf' | 'invoice-ubl'
 
 export type DisclosedInvoicePair = Readonly<{
@@ -20,10 +21,34 @@ type InvoiceGroup = Omit<DisclosedInvoicePair, 'pdf' | 'ubl'> & {
   ambiguous?: boolean
 }
 
+async function* authorizedDisclosures(client: DiscoveryClient): AsyncGenerator<DocumentDisclosure> {
+  if (!client.listDocumentDisclosurePage) {
+    yield* await client.listDocumentDisclosures()
+    return
+  }
+  const seen = new Set<string>()
+  let cursor: string | undefined
+  do {
+    let page
+    try {
+      page = await client.listDocumentDisclosurePage(cursor)
+    } catch (error) {
+      if (cursor !== undefined || !(error instanceof GatewayProtectedRequestError) || error.status !== 400) throw error
+      // Older Gateways reject the first pagination query before doing any work.
+      yield* await client.listDocumentDisclosures()
+      return
+    }
+    if (page.nextCursor && seen.has(page.nextCursor)) throw new Error('The Gateway repeated an accounting disclosure cursor.')
+    if (page.nextCursor) seen.add(page.nextCursor)
+    yield* page.items
+    cursor = page.nextCursor
+  } while (cursor !== undefined)
+}
+
 /** Discover exact invoice pairs for the installation's current disclosure grants. */
 export async function discoverDisclosedInvoicePairs(client: DiscoveryClient): Promise<readonly DisclosedInvoicePair[]> {
   const groups = new Map<string, InvoiceGroup>()
-  for (const entry of await client.listDocumentDisclosures()) {
+  for await (const entry of authorizedDisclosures(client)) {
     const proof = await client.checkDisclosedInvoiceProof(entry, true).catch(error => {
       if (error instanceof GatewayProtectedRequestError && error.status === 404) return undefined
       throw error
@@ -60,11 +85,14 @@ export async function readDisclosedInvoiceForDraft(
   if (pdf.sourceOrganizationReference !== sourceOrganizationReference || ubl.sourceOrganizationReference !== sourceOrganizationReference
     || pdf.artifactId === ubl.artifactId || pdf.id === ubl.id || !Number.isInteger(acceptedFulfillmentOriginals)
     || acceptedFulfillmentOriginals < 0 || acceptedFulfillmentOriginals > 62) throw new Error('Invalid invoice disclosure pair.')
-  const current = await client.listDocumentDisclosures()
-  if (![pdf, ubl].every(entry => current.some(grant => grant.id === entry.id && grant.artifactId === entry.artifactId
-    && grant.sourceOrganizationReference === sourceOrganizationReference))) {
-    throw new Error('Both originals require a current authorized disclosure.')
+  const required = new Map([[pdf.id, pdf.artifactId], [ubl.id, ubl.artifactId]])
+  for await (const grant of authorizedDisclosures(client)) {
+    if (grant.sourceOrganizationReference === sourceOrganizationReference && required.get(grant.id) === grant.artifactId) {
+      required.delete(grant.id)
+    }
+    if (!required.size) break
   }
+  if (required.size) throw new Error('Both originals require a current authorized disclosure.')
 
   async function recheck(entry: DocumentDisclosure, role: Representation) {
     const proof = await client.checkDisclosedInvoiceProof(entry, true)
