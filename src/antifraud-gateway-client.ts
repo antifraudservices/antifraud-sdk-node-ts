@@ -91,7 +91,7 @@ export type DocumentDisclosure = Readonly<{
 
 export type DisclosedInvoiceProofReceipt = Readonly<{artifactId: string}> & (
   | Readonly<{status: 'no-proof' | 'unavailable' | 'verification-failed'}>
-  | Readonly<{status: 'verified'; manifestVersion: string; acceptedFulfillmentOriginals?: number}>
+  | Readonly<{status: 'verified'; manifestVersion: string; acceptedFulfillmentOriginals?: number; representation?: 'invoice-pdf' | 'invoice-ubl'}>
 )
 
 type InvoiceReviewDocument = Readonly<{
@@ -629,30 +629,37 @@ export class AntifraudGatewayClient {
     return payload.items.map(parseDocumentDisclosure)
   }
 
-  async readDisclosedArtifact(entry: Pick<DocumentDisclosure, 'id' | 'artifactId'>): Promise<OriginalArtifact> {
+  async readDisclosedArtifact(entry: Pick<DocumentDisclosure, 'id' | 'artifactId'>, maximumBytes?: number): Promise<OriginalArtifact> {
     const {id, artifactId} = entry
     requireDisclosureIdentifier(id)
     assertSha3_384EvidenceContentId(artifactId)
+    if (maximumBytes !== undefined && (!Number.isSafeInteger(maximumBytes) || maximumBytes <= 0)) {
+      throw new TypeError('Expected a positive byte limit for the disclosed original.')
+    }
     const response = await this.#requestProtectedDocument(`${disclosurePath}/${id}/file`, 'GET')
-    return readVerifiedArtifact(response, artifactId)
+    return readVerifiedArtifact(response, artifactId, maximumBytes)
   }
 
-  async checkDisclosedInvoiceProof(entry: Pick<DocumentDisclosure, 'id' | 'artifactId'>): Promise<DisclosedInvoiceProofReceipt> {
+  async checkDisclosedInvoiceProof(entry: Pick<DocumentDisclosure, 'id' | 'artifactId'>, includeRepresentation = false): Promise<DisclosedInvoiceProofReceipt> {
     const {id, artifactId} = entry
     requireDisclosureIdentifier(id)
     assertSha3_384EvidenceContentId(artifactId)
-    const response = await this.#requestProtectedDocument(`${disclosurePath}/${id}/verification`, 'GET')
-    const receipt = await response.json() as Partial<{artifactId: string; status: string; manifestVersion: string; acceptedFulfillmentOriginals: number}> | null
+    const query = includeRepresentation ? new URLSearchParams({representation: '1'}) : undefined
+    const response = await this.#requestProtectedDocument(`${disclosurePath}/${id}/verification`, 'GET', undefined, 'document disclosure', query)
+    const receipt = await response.json() as Partial<{artifactId: string; status: string; manifestVersion: string; acceptedFulfillmentOriginals: number; representation: string}> | null
     if (receipt?.artifactId === artifactId) {
-      const {status, manifestVersion, acceptedFulfillmentOriginals} = receipt
+      const {status, manifestVersion, acceptedFulfillmentOriginals, representation} = receipt
       const fields = Object.keys(receipt)
-      if (status === 'verified' && typeof manifestVersion === 'string'
-        && (acceptedFulfillmentOriginals === undefined ? fields.length === 3
-          : fields.length === 4 && Number.isInteger(acceptedFulfillmentOriginals)
-            && acceptedFulfillmentOriginals >= 0 && acceptedFulfillmentOriginals <= 62)) {
+      const validRepresentation = includeRepresentation ? representation === 'invoice-pdf' || representation === 'invoice-ubl'
+        : representation === undefined
+      const validAcceptance = acceptedFulfillmentOriginals === undefined
+        || (Number.isInteger(acceptedFulfillmentOriginals) && acceptedFulfillmentOriginals >= 0 && acceptedFulfillmentOriginals <= 62)
+      if (status === 'verified' && typeof manifestVersion === 'string' && validRepresentation && validAcceptance
+        && fields.length === 3 + Number(includeRepresentation) + Number(acceptedFulfillmentOriginals !== undefined)) {
         try {
           assertSha3_384EvidenceContentId(manifestVersion)
           return Object.freeze({status, artifactId, manifestVersion,
+            ...(representation === 'invoice-pdf' || representation === 'invoice-ubl' ? {representation} : {}),
             ...(acceptedFulfillmentOriginals === undefined ? {} : {acceptedFulfillmentOriginals})})
         } catch {
           throw new Error('Invalid Gateway invoice proof receipt.')

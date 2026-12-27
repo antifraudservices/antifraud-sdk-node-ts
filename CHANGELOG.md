@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Discover authorized PDF and UBL invoice pairs and recheck both grants around draft preparation.
+
 - Preserve the Gateway export permission only for completed agreement invitations.
 
 - Stream a scoped, size-checked offline agreement download through the

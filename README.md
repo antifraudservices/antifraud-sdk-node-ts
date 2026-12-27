@@ -385,6 +385,20 @@ certificate trust and a verifier that checks the requested result.
 [EU Age Verification Profile](https://docs.ageverification.dev/av-doc-technical-specification/docs/annexes/annex-A/annex-A-av-profile/)
 
 
+## Discover invoices for accounting
+
+Call `discoverDisclosedInvoicePairs(client)` with the enrolled accounting
+installation's Gateway client. It pairs the authorized PDF and UBL XML
+by source and signed manifest version. It requires a verified receiving
+policy. That policy can explicitly require zero recipient acceptances.
+
+Call `readDisclosedInvoiceForDraft(client, pair)` for a selected pair. It
+checks the current disclosure list and both proof receipts, retrieves
+and verifies both exact originals, parses the supported UBL projection,
+and rechecks both proofs before returning the files and accounting data.
+The ERP adapter remains responsible for company and supplier mapping,
+idempotent draft creation, authoritative readback and posting policy.
+
 ## ERPNext sales invoice evidence
 
 The server-side ERPNext evidence reader can use `readSalesInvoice` to
