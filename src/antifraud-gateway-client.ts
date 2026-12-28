@@ -1,3 +1,4 @@
+import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
 import type {CredentialPresentationSubmission, CredentialPresentationVerificationResult, GaiaXComplianceSubmission} from 'antifraud-data-utils-ts/verification-contracts'
 import {validatePresentationSubmission, validateGaiaXSubmission, parsePresentationReceipt, parseGaiaXSummary, type GaiaXComplianceVerificationSummary} from './gateway-verification-response.js'
@@ -857,21 +858,19 @@ export class AntifraudGatewayClient {
     return {entries: items, ...(nextCursor ? {nextCursor} : {})}
   }
 
-  async downloadEducationBooklet(versions: readonly string[], format?: 'proof-annex'): Promise<Readonly<{body: ReadableStream<Uint8Array>; size: number}>> {
+  async downloadEducationBooklet(versions: readonly string[], format?: 'proof-annex', paper?: ProofAnnexPaper): Promise<Readonly<{body: ReadableStream<Uint8Array>; size: number}>> {
     if (!Array.isArray(versions) || !versions.length || versions.length > 16 || new Set(versions).size !== versions.length
       || versions.some(version => typeof version !== 'string')) throw new TypeError('Invalid education booklet selection.')
     versions.forEach(assertSha3_384EvidenceContentId)
-    if (format !== undefined && format !== 'proof-annex') throw new TypeError('Invalid education download format.')
-    const query = format ? new URLSearchParams({format}) : undefined
+    const query = proofAnnexQuery(format, paper)
     const response = await this.#requestProtectedDocument(educationPath, 'POST', {credentialVersions: versions}, 'education booklet', query)
     return readProtectedAttachment(response, format ? 'application/pdf' : educationBookletMediaType,
       format ? 12 * 1024 * 1024 : maximumEducationPackageBytes, 'education booklet')
   }
 
-  async downloadAgreementOfflinePackage(manifestVersion: string, format?: 'proof-annex') {
+  async downloadAgreementOfflinePackage(manifestVersion: string, format?: 'proof-annex', paper?: ProofAnnexPaper) {
     assertSha3_384EvidenceContentId(manifestVersion)
-    if (format !== undefined && format !== 'proof-annex') throw new TypeError('Invalid agreement download format.')
-    const query = format ? new URLSearchParams({format}) : undefined
+    const query = proofAnnexQuery(format, paper)
     const response = await this.#requestProtectedDocument(
       `${agreementPath}/${manifestVersion}/offline-package`, 'GET', undefined, 'agreement approval', query,
     )

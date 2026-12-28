@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto'
+import {readProofDownloadQuery} from './proof-annex-query.js'
 import {readDocumentPortalJson} from './document-portal-json.js'
 import {
   AntifraudGatewayClient, GatewayProtectedRequestError, agreementOfflineMediaType, type AgreementSigningRequest,
@@ -57,11 +58,12 @@ export function createAgreementApprovalRoute(config: AgreementPortalConfiguratio
         }
         const version = url.searchParams.get('version')
         if (url.searchParams.has('offline')) {
-          const format = url.searchParams.get('format')
-          if (!version || !versionShape.test(version) || url.searchParams.get('offline') !== '1'
-            || (format !== null && format !== 'proof-annex')
-            || [...url.searchParams].length !== (format ? 3 : 2)) return answer({error: 'Invalid agreement download.'}, 400)
-          const {body, size} = await sdk.downloadAgreementOfflinePackage(version, format ?? undefined)
+          const options = readProofDownloadQuery(url.searchParams, ['offline', 'version'])
+          if (!version || !versionShape.test(version) || url.searchParams.get('offline') !== '1' || !options) {
+            return answer({error: 'Invalid agreement download.'}, 400)
+          }
+          const {format, paper} = options
+          const {body, size} = await sdk.downloadAgreementOfflinePackage(version, format, paper)
           const filename = format ? 'agreement-signature-annex.pdf' : 'agreement-offline.json'
           return new Response(body, {headers: {
             'content-type': format ? 'application/pdf' : agreementOfflineMediaType, 'content-length': String(size),

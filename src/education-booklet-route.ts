@@ -1,4 +1,5 @@
 import {AntifraudGatewayClient, GatewayProtectedRequestError, educationBookletMediaType} from './antifraud-gateway-client.js'
+import {readProofDownloadQuery} from './proof-annex-query.js'
 import {readDocumentPortalJson} from './document-portal-json.js'
 
 type EducationPortalConfiguration = Readonly<{
@@ -45,15 +46,16 @@ export function createEducationBookletRoute(config: EducationPortalConfiguration
         return answer(await sdk.listEducationBookletItems(after ?? undefined), 200)
       }
 
-      const printable = url.search === '?format=proof-annex'
+      const options = readProofDownloadQuery(url.searchParams)
       const command = await readDocumentPortalJson(request)
       const versions = command?.credentialVersions
-      if ((url.search && !printable) || !command || Object.keys(command).length !== 1 || !Array.isArray(versions)
+      if (!options || !command || Object.keys(command).length !== 1 || !Array.isArray(versions)
         || !versions.length || versions.length > 16 || new Set(versions).size !== versions.length
         || versions.some(version => typeof version !== 'string' || !reference.test(version))) {
         return answer({error: 'Invalid education booklet selection.'}, 400)
       }
-      const {body, size} = await sdk.downloadEducationBooklet(versions, printable ? 'proof-annex' : undefined)
+      const {format: printable, paper} = options
+      const {body, size} = await sdk.downloadEducationBooklet(versions, printable, paper)
       const filename = printable ? 'education-booklet-annex.pdf' : 'education-booklet.json'
       return new Response(body, {headers: {'content-type': printable ? 'application/pdf' : educationBookletMediaType,
         'content-disposition': 'attachment; filename="' + filename + '"', 'content-length': String(size),
