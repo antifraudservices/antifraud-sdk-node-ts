@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve the authorized printable annex capability in agreement inbox entries.
+
 - Forward the printable agreement signature annex through the authenticated agreement download handler.
 
 - Preserve reconciled CAD and USD invoice header taxes from UBL and approved ERPNext sales tax accounts.
