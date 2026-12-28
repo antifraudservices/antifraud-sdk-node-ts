@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Deliver an exact submitted ERPNext Sales Invoice PDF from the enrolled supplier to its approved recipient through DIDComm, inline or by a protected link, with deterministic Gateway receipt recovery.
+
+- Keep authenticated DIDComm document delivery on the approved HTTPS endpoint and accept only a bounded JSON receipt before saving delivery continuity.
 - Preserve declared invoice periods and actual delivery dates from the UBL header and lines independently of issue and due dates.
 
 - Forward selected education credential versions to the private printable annex endpoint and validate its PDF response.

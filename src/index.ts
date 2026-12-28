@@ -25,6 +25,7 @@ export * from './document-section-route.js'
 export * from './fulfillment-approval-route.js'
 
 export * from './erpnext-delivery-evidence.js'
+export * from './erpnext-issued-invoice-delivery.js'
 
 export * from './invoice-issuance-route.js'
 

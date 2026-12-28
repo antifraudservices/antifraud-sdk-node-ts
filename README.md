@@ -438,3 +438,42 @@ counterparty references require explicit mapping at the accounting
 boundary. The reader does not issue invoices or produce a tax-compliant
 electronic invoice. Issuer signing, independent delivery acceptance and
 the accountant's authority to create a draft remain separate.
+
+### Deliver an issued ERPNext invoice
+
+Use `deliverIssuedErpNextInvoice` in the supplier's server-side worker. Load
+`binding`, the ERPNext installation and the destination from an approved
+assignment. The buyer's organization reference must be the approved recipient
+for the bound ERPNext customer. Keep both credentials in the worker's
+credential store.
+
+```js
+import {createErpNextDeliveryEvidenceReader, deliverIssuedErpNextInvoice} from 'antifraud-sdk-node-ts'
+
+const reader = createErpNextDeliveryEvidenceReader({
+  endpoint: assignment.erpnextOrigin,
+  resolveToken: () => credentials.read(assignment.erpnextCredentialReference),
+})
+const receipt = await deliverIssuedErpNextInvoice({
+  reader,
+  binding: assignment.invoiceBinding,
+  destination: assignment.gatewayDestination,
+  bearerCredential: () => credentials.read(assignment.gatewayCredentialReference),
+})
+```
+
+`invoiceBinding` selects the ERPNext company, customer, sales order, delivery
+note, submitted sales invoice, private File record and exact PDF content ID.
+`gatewayDestination` supplies the sender reference, recipient reference and
+HTTPS service URL ending in `/v1/didcomm/invoice-intake`. For linked delivery,
+also supply `protectedLocator`, the exact HTTPS reference independently
+approved in the recipient's Gateway. Keep access credentials out of the
+locator and resolve them in the approved provider adapter. The Gateway service
+URL is the fixed route with no query string. If the locator is omitted, the same original PDF is attached inline up to 2 MiB.
+
+The supplier worker checks the source on each attempt. The destination Gateway
+checks the current sender, recipient and service authorization and owns the
+durable delivery receipt. Retrying the same source and destination recovers
+that receipt without keeping an additional PDF or receipt store in the worker.
+The receipt confirms delivery. The supplier signature, fulfillment proofs and
+UBL representation follow the existing separate invoice issuance process.
