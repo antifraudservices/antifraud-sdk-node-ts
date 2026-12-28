@@ -1,6 +1,6 @@
 {
   "name": "antifraud-sdk-node-ts",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Node.js adapters for neutral antifraud verification and credential-provider workflows",
   "type": "module",
   "main": "./dist/index.js",
@@ -63,7 +63,7 @@
   },
   "dependencies": {
     "@owf/mdoc": "0.10.0",
-    "antifraud-data-utils-ts": "0.7.0",
+    "antifraud-data-utils-ts": "0.8.0",
     "antifraud-sdk-core-ts": "0.1.5",
     "jose": "4.15.9",
     "oauth4webapi": "3.8.9",
