@@ -1,4 +1,4 @@
-// Flow contract: derive the exact supported accounting fields from the retained UBL Invoice original. Reject ambiguous namespaces, conflicting values, unsafe XML and unhandled commercial adjustments before creating an ERP draft. Reconcile exact declared header taxes and preserve their scheme, category and amount for the approved accounting installation.
+// Flow contract: derive the exact supported accounting fields from the retained UBL Invoice original. Reject ambiguous namespaces, conflicting values, unsafe XML and unhandled commercial adjustments before creating an ERP draft. Reconcile exact declared header taxes and preserve their scheme, category and amount for the approved accounting installation. Preserve declared billing periods and actual delivery dates at their own scope without inferring issuance or due dates.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {readUblInvoiceForDraft} from '../dist/index.js'
@@ -26,6 +26,45 @@ test('reads the UBL namespace paths and preserves decimals and fulfillment refer
     despatchReferences: ['DN-8'], receiptReferences: ['ACCEPT-8'],
     lines: [{lineId: '1', itemId: 'ITEM-A', quantity: '2', unit: 'C62', unitPrice: '60.00', lineAmount: '120.00'}],
   })
+})
+
+const datedInvoice = invoice
+  .replace('<y:DespatchDocumentReference>', `
+    <y:InvoicePeriod><x:StartDate>2026-11-01</x:StartDate><x:EndDate>2026-11-30</x:EndDate></y:InvoicePeriod>
+    <y:InvoicePeriod><x:StartDate>2026-12-05</x:StartDate></y:InvoicePeriod>
+    <y:InvoicePeriod><x:DescriptionCode>35</x:DescriptionCode></y:InvoicePeriod>
+    <y:DespatchDocumentReference>`)
+  .replace('<y:LegalMonetaryTotal>', `
+    <y:Delivery><x:ActualDeliveryDate>2026-11-25</x:ActualDeliveryDate></y:Delivery>
+    <y:Delivery><x:ActualDeliveryDate>2026-12-03</x:ActualDeliveryDate></y:Delivery>
+    <y:Delivery><y:RequestedDeliveryPeriod><x:EndDate>2026-12-07</x:EndDate></y:RequestedDeliveryPeriod></y:Delivery>
+    <y:LegalMonetaryTotal>`)
+  .replace('<y:Item>', `
+    <y:InvoicePeriod><x:EndDate>2026-11-22</x:EndDate></y:InvoicePeriod>
+    <y:Delivery><x:ActualDeliveryDate>2026-11-28</x:ActualDeliveryDate></y:Delivery>
+    <y:Item>`)
+
+test('keeps invoice and line periods, actual delivery dates, emission and due date independent', () => {
+  const projected = readUblInvoiceForDraft(Buffer.from(datedInvoice))
+  assert.equal(projected.issueDate, '2026-12-24')
+  assert.equal(projected.dueDate, '2027-01-24')
+  assert.deepEqual(projected.invoicePeriods, [
+    {startDate: '2026-11-01', endDate: '2026-11-30'}, {startDate: '2026-12-05'},
+  ])
+  assert.deepEqual(projected.actualDeliveryDates, ['2026-11-25', '2026-12-03'])
+  assert.deepEqual(projected.lines[0].invoicePeriods, [{endDate: '2026-11-22'}])
+  assert.deepEqual(projected.lines[0].actualDeliveryDates, ['2026-11-28'])
+  assert.equal(projected.payableAmount, '120.00')
+  assert.deepEqual(projected.receiptReferences, ['ACCEPT-8'])
+})
+
+test('rejects reversed periods, invalid actual dates and ambiguous date elements', () => {
+  for (const changed of [
+    datedInvoice.replace('2026-11-01', '2026-12-01'),
+    datedInvoice.replace('2026-11-28', '2026-02-30'),
+    datedInvoice.replace('</x:StartDate>', '</x:StartDate><x:StartDate>2026-11-02</x:StartDate>'),
+    datedInvoice.replace('</x:ActualDeliveryDate>', '</x:ActualDeliveryDate><x:ActualDeliveryDate>2026-11-26</x:ActualDeliveryDate>'),
+  ]) assert.throws(() => readUblInvoiceForDraft(Buffer.from(changed)), /UBL/)
 })
 
 test('rejects ambiguous, unsafe and unsupported projections', () => {

@@ -39,7 +39,13 @@ type InvoiceElement = {
 
 export type UblDeclaredTax = Readonly<{schemeId: string; categoryId: string; amount: string}>
 
-export type UblInvoiceDraft = Readonly<{
+export type UblInvoicePeriod = Readonly<{startDate?: string; endDate?: string}>
+type UblServiceDates = Readonly<{
+  invoicePeriods?: readonly UblInvoicePeriod[]
+  actualDeliveryDates?: readonly string[]
+}>
+
+export type UblInvoiceDraft = UblServiceDates & Readonly<{
   invoiceId: string
   issueDate: string
   dueDate?: string
@@ -50,14 +56,14 @@ export type UblInvoiceDraft = Readonly<{
   taxes?: readonly UblDeclaredTax[]
   despatchReferences: readonly string[]
   receiptReferences: readonly string[]
-  lines: readonly Readonly<{
+  lines: readonly (UblServiceDates & Readonly<{
     lineId: string
     itemId: string
     quantity: string
     unit: string
     unitPrice: string
     lineAmount: string
-  }>[]
+  }>)[]
 }>
 
 /** Extracts a bounded UBL Invoice 2 projection for CAD and USD drafts, including reconciled additive header taxes. This is neither schema validation nor issuer authentication. */
@@ -86,7 +92,7 @@ export function readUblInvoiceForDraft(original: Uint8Array): UblInvoiceDraft {
     }
     return {
       lineId: requiredText(line, basic, 'ID'), itemId: requiredText(item, basic, 'ID'),
-      quantity: quantityText, unit, unitPrice: value(price), lineAmount: value(amount),
+      quantity: quantityText, unit, unitPrice: value(price), lineAmount: value(amount), ...readServiceDates(line),
     }
   })
   const declaredTaxes = readDeclaredTaxes(root, currency)
@@ -107,8 +113,26 @@ export function readUblInvoiceForDraft(original: Uint8Array): UblInvoiceDraft {
     supplierId: value(supplier), ...(supplierIdScheme ? {supplierIdScheme} : {}), payableAmount: value(payable),
     despatchReferences: children(root, aggregate, 'DespatchDocumentReference').map(reference => requiredText(reference, basic, 'ID')),
     receiptReferences: children(root, aggregate, 'ReceiptDocumentReference').map(reference => requiredText(reference, basic, 'ID')),
-    lines, ...(declaredTaxes.length ? {taxes: declaredTaxes} : {}),
+    lines, ...readServiceDates(root), ...(declaredTaxes.length ? {taxes: declaredTaxes} : {}),
   }
+}
+
+function readServiceDates(node: InvoiceElement): UblServiceDates {
+  const invoicePeriods = children(node, aggregate, 'InvoicePeriod').flatMap(period => {
+    const start = one(period, basic, 'StartDate')
+    const end = one(period, basic, 'EndDate')
+    const startDate = start && calendarDate(start)
+    const endDate = end && calendarDate(end)
+    if (startDate && endDate && startDate > endDate) throw new Error('The UBL invoice period ends before it starts.')
+    if (!startDate && !endDate) return []
+    return [{...(startDate ? {startDate} : {}), ...(endDate ? {endDate} : {})}]
+  })
+  const actualDeliveryDates = children(node, aggregate, 'Delivery').flatMap(delivery => {
+    const actual = one(delivery, basic, 'ActualDeliveryDate')
+    return actual ? [calendarDate(actual)] : []
+  })
+  return {...(invoicePeriods.length ? {invoicePeriods} : {}),
+    ...(actualDeliveryDates.length ? {actualDeliveryDates} : {})}
 }
 
 function sumTaxes(taxes: readonly UblDeclaredTax[]): bigint {
