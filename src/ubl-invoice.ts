@@ -27,8 +27,8 @@ const {SaxesParser} = createRequire(import.meta.url)('saxes') as {
 const ublNamespace = 'urn:oasis:names:specification:ubl:schema:xsd:Invoice-2'
 const basic = 'urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2'
 const aggregate = 'urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2'
-const unsupportedAmounts = new Set(['AllowanceCharge', 'TaxTotal', 'WithholdingTaxTotal', 'PrepaidPayment', 'PricingExchangeRate', 'TaxExchangeRate', 'PaymentExchangeRate', 'PaymentAlternativeExchangeRate'])
-const unsupportedBasicAmounts = new Set(['BaseQuantity', 'PrepaidAmount', 'PayableRoundingAmount', 'AllowanceTotalAmount', 'ChargeTotalAmount'])
+const unsupportedAmounts = new Set(['AllowanceCharge', 'WithholdingTaxTotal', 'PrepaidPayment', 'PricingExchangeRate', 'TaxExchangeRate', 'PaymentExchangeRate', 'PaymentAlternativeExchangeRate'])
+const unsupportedBasicAmounts = new Set(['BaseQuantity', 'PrepaidAmount', 'PayableRoundingAmount', 'AllowanceTotalAmount', 'ChargeTotalAmount', 'RoundingAmount', 'TransactionCurrencyTaxAmount'])
 const inputLimit = 512 * 1024
 
 type InvoiceElement = {
@@ -36,6 +36,8 @@ type InvoiceElement = {
   text: string
   children: InvoiceElement[]
 }
+
+export type UblDeclaredTax = Readonly<{schemeId: string; categoryId: string; amount: string}>
 
 export type UblInvoiceDraft = Readonly<{
   invoiceId: string
@@ -45,6 +47,7 @@ export type UblInvoiceDraft = Readonly<{
   supplierId: string
   supplierIdScheme?: string
   payableAmount: string
+  taxes?: readonly UblDeclaredTax[]
   despatchReferences: readonly string[]
   receiptReferences: readonly string[]
   lines: readonly Readonly<{
@@ -57,14 +60,15 @@ export type UblInvoiceDraft = Readonly<{
   }>[]
 }>
 
-/** Extracts a bounded UBL Invoice 2 projection for simple CAD and USD drafts. This is neither schema validation nor issuer authentication. */
+/** Extracts a bounded UBL Invoice 2 projection for CAD and USD drafts, including reconciled additive header taxes. This is neither schema validation nor issuer authentication. */
 export function readUblInvoiceForDraft(original: Uint8Array): UblInvoiceDraft {
   const root = parseInvoice(original)
   const currency = requiredText(root, basic, 'DocumentCurrencyCode')
   if (currency !== 'CAD' && currency !== 'USD') throw new Error('Unsupported UBL draft currency.')
   const party = required(required(root, aggregate, 'AccountingSupplierParty'), aggregate, 'Party')
   const supplier = required(required(party, aggregate, 'PartyIdentification'), basic, 'ID')
-  const payable = required(required(root, aggregate, 'LegalMonetaryTotal'), basic, 'PayableAmount')
+  const totals = required(root, aggregate, 'LegalMonetaryTotal')
+  const payable = required(totals, basic, 'PayableAmount')
   const issueDate = calendarDate(required(root, basic, 'IssueDate'))
   const due = one(root, basic, 'DueDate')
   const dueDate = due ? calendarDate(due) : undefined
@@ -85,9 +89,17 @@ export function readUblInvoiceForDraft(original: Uint8Array): UblInvoiceDraft {
       quantity: quantityText, unit, unitPrice: value(price), lineAmount: value(amount),
     }
   })
-  if (!lines.length || new Set(lines.map(line => line.lineId)).size !== lines.length
-    || lines.reduce((sum, line) => sum + decimal(line.lineAmount, 2), 0n) !== money(payable, currency)) {
-    throw new Error('The UBL invoice lines do not reconcile to its payable amount.')
+  const declaredTaxes = readDeclaredTaxes(root, currency)
+  const net = lines.reduce((sum, line) => sum + decimal(line.lineAmount, 2), 0n)
+  const tax = sumTaxes(declaredTaxes)
+  const gross = money(payable, currency)
+  const exclusive = one(totals, basic, 'TaxExclusiveAmount')
+  const inclusive = one(totals, basic, 'TaxInclusiveAmount')
+  const lineTotal = one(totals, basic, 'LineExtensionAmount')
+  if (!lines.length || new Set(lines.map(line => line.lineId)).size !== lines.length || net + tax !== gross
+    || (exclusive && money(exclusive, currency) !== net) || (inclusive && money(inclusive, currency) !== gross)
+    || (lineTotal && money(lineTotal, currency) !== net)) {
+    throw new Error('The UBL invoice lines and declared taxes do not reconcile to its payable amount.')
   }
   const supplierIdScheme = attribute(supplier, 'schemeID')
   return {
@@ -95,8 +107,38 @@ export function readUblInvoiceForDraft(original: Uint8Array): UblInvoiceDraft {
     supplierId: value(supplier), ...(supplierIdScheme ? {supplierIdScheme} : {}), payableAmount: value(payable),
     despatchReferences: children(root, aggregate, 'DespatchDocumentReference').map(reference => requiredText(reference, basic, 'ID')),
     receiptReferences: children(root, aggregate, 'ReceiptDocumentReference').map(reference => requiredText(reference, basic, 'ID')),
-    lines,
+    lines, ...(declaredTaxes.length ? {taxes: declaredTaxes} : {}),
   }
+}
+
+function sumTaxes(taxes: readonly UblDeclaredTax[]): bigint {
+  return taxes.reduce((sum, tax) => sum + decimal(tax.amount, 2), 0n)
+}
+
+function readDeclaredTaxes(root: InvoiceElement, currency: string): UblDeclaredTax[] {
+  const taxCurrency = one(root, basic, 'TaxCurrencyCode')
+  if (taxCurrency && value(taxCurrency) !== currency) throw new Error('A separate UBL tax currency is unsupported.')
+  const taxes = children(root, aggregate, 'TaxTotal').flatMap(total => {
+    const included = one(total, basic, 'TaxIncludedIndicator')
+    if (included && !['false', '0'].includes(value(included))) throw new Error('Inclusive UBL tax is unsupported.')
+    const entries = children(total, aggregate, 'TaxSubtotal').map(subtotal => {
+      const category = required(subtotal, aggregate, 'TaxCategory')
+      const taxable = one(subtotal, basic, 'TaxableAmount')
+      if (taxable) money(taxable, currency)
+      const amount = required(subtotal, basic, 'TaxAmount')
+      money(amount, currency)
+      return {schemeId: requiredText(required(category, aggregate, 'TaxScheme'), basic, 'ID'),
+        categoryId: requiredText(category, basic, 'ID'), amount: value(amount)}
+    })
+    if (!entries.length || sumTaxes(entries) !== money(required(total, basic, 'TaxAmount'), currency)) {
+      throw new Error('The UBL declared tax subtotals do not reconcile.')
+    }
+    return entries
+  })
+  if (new Set(taxes.map(entry => JSON.stringify([entry.schemeId, entry.categoryId]))).size !== taxes.length) {
+    throw new Error('The UBL invoice contains an ambiguous tax scheme and category.')
+  }
+  return taxes
 }
 
 function parseInvoice(original: Uint8Array): InvoiceElement {
@@ -119,6 +161,10 @@ function parseInvoice(original: Uint8Array): InvoiceElement {
       throw new Error('The UBL invoice uses adjustments outside the supported draft profile.')
     }
     const parent = stack.at(-1)
+    if (tag.uri === aggregate && tag.local === 'TaxTotal'
+      && (parent?.tag.uri !== ublNamespace || parent.tag.local !== 'Invoice')) {
+      throw new Error('Only invoice header tax totals are supported.')
+    }
     const element = {tag, text: '', children: []}
     if (parent) parent.children.push(element)
     else root = element

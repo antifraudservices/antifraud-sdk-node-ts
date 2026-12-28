@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve reconciled CAD and USD invoice header taxes from UBL and approved ERPNext sales tax accounts.
+
 - Discover complete accounting invoice pairs and confirm draft access across bounded Gateway disclosure pages.
 
 - Reuse invoice upload admission feedback for governed document sections, including the browser client.

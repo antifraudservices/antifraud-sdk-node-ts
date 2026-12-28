@@ -1,4 +1,4 @@
-// Flow contract: the approved ERP installation supplies a submitted order, its exact submitted delivery note and a private PDF attached to that note. Changed bytes, unrelated rows and lost ERP authority yield no evidence.
+// Flow contract: the approved ERP installation supplies a submitted order, its exact submitted delivery note and a private PDF attached to that note. Changed bytes, unrelated rows and lost ERP authority yield no evidence. A submitted sales invoice preserves only reconciled additive taxes mapped through approved seller accounts.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -113,4 +113,18 @@ test('reads a submitted sale and the exact private invoice PDF through the appro
     assert.equal(await reader.readSalesInvoice(binding), undefined, JSON.stringify(overrides))
   }
   assert.equal(pdfReads, 1)
+  const sourceTax = {account_head: 'GST - Seller', charge_type: 'Actual', included_in_print_rate: 0,
+    tax_amount: 6.45, tax_amount_after_discount_amount: 6.45}
+  const taxedBinding = {...binding, taxAccounts: [{accountHead: 'GST - Seller', schemeId: 'GST', categoryId: 'standard'}]}
+  overrides = {grand_total: 135.45, total_taxes_and_charges: 6.45, taxes: [sourceTax]}
+  assert.equal(await reader.readSalesInvoice(binding), undefined)
+  const taxed = await reader.readSalesInvoice(taxedBinding)
+  assert.equal(taxed?.invoice.payableAmount, '135.45')
+  assert.deepEqual(taxed.invoice.taxes, [{schemeId: 'GST', categoryId: 'standard', amount: '6.45'}])
+  for (const badTax of [{...sourceTax, account_head: 'Other Account'}, {...sourceTax, included_in_print_rate: 1},
+    {...sourceTax, tax_amount_after_discount_amount: 6}, {...sourceTax, tax_amount: 8}]) {
+    overrides = {...overrides, taxes: [badTax]}
+    assert.equal(await reader.readSalesInvoice(taxedBinding), undefined)
+  }
+  assert.equal(pdfReads, 2)
 })

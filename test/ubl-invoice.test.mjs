@@ -1,4 +1,4 @@
-// Flow contract: derive the exact supported accounting fields from the retained UBL Invoice original. Reject ambiguous namespaces, conflicting values, unsafe XML and unhandled commercial adjustments before creating an ERP draft.
+// Flow contract: derive the exact supported accounting fields from the retained UBL Invoice original. Reject ambiguous namespaces, conflicting values, unsafe XML and unhandled commercial adjustments before creating an ERP draft. Reconcile exact declared header taxes and preserve their scheme, category and amount for the approved accounting installation.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {readUblInvoiceForDraft} from '../dist/index.js'
@@ -42,5 +42,48 @@ test('rejects ambiguous, unsafe and unsupported projections', () => {
     invoice.replace('<y:LegalMonetaryTotal>', '<y:AllowanceCharge/><y:LegalMonetaryTotal>'),
     invoice.replace('</Invoice>', '<y:TaxTotal><x:TaxAmount currencyID="CAD">5.00</x:TaxAmount></y:TaxTotal></Invoice>'),
     invoice.replace('>ITEM-A<', '><x:ID>ITEM-A</x:ID><'),
+  ]) assert.throws(() => readUblInvoiceForDraft(Buffer.from(broken)))
+})
+
+
+function taxTotal(scheme, category, amount) {
+  return `<y:TaxTotal><x:TaxAmount currencyID="CAD">${amount}</x:TaxAmount>
+    <y:TaxSubtotal><x:TaxableAmount currencyID="CAD">120.00</x:TaxableAmount>
+      <x:TaxAmount currencyID="CAD">${amount}</x:TaxAmount>
+      <y:TaxCategory><x:ID>${category}</x:ID><y:TaxScheme><x:ID>${scheme}</x:ID></y:TaxScheme></y:TaxCategory>
+    </y:TaxSubtotal></y:TaxTotal>`
+}
+const taxHeaders = taxTotal('GST', 'standard', '6.00') + taxTotal('PST', 'standard', '8.40')
+const taxedInvoice = invoice.replace('<y:LegalMonetaryTotal>', taxHeaders + `<y:LegalMonetaryTotal>
+  <x:TaxExclusiveAmount currencyID="CAD">120.00</x:TaxExclusiveAmount>
+  <x:TaxInclusiveAmount currencyID="CAD">134.40</x:TaxInclusiveAmount>`)
+  .replace('120.00</x:PayableAmount>', '134.40</x:PayableAmount>')
+
+test('preserves declared tax subtotals without deriving rates, and reconciles the payable amount', () => {
+  const projected = readUblInvoiceForDraft(Buffer.from(taxedInvoice))
+  assert.equal(projected.payableAmount, '134.40')
+  assert.deepEqual(projected.taxes, [
+    {schemeId: 'GST', categoryId: 'standard', amount: '6.00'},
+    {schemeId: 'PST', categoryId: 'standard', amount: '8.40'},
+  ])
+  const usd = readUblInvoiceForDraft(Buffer.from(taxedInvoice.replaceAll('CAD', 'USD')))
+  assert.equal(usd.currency, 'USD')
+  assert.deepEqual(usd.taxes, projected.taxes)
+})
+
+test('rejects incomplete, duplicated, incompatible and unreconciled tax declarations', () => {
+  for (const broken of [
+    taxedInvoice.replace('6.00</x:TaxAmount>', '6.01</x:TaxAmount>'),
+    taxedInvoice.replace('134.40</x:PayableAmount>', '134.41</x:PayableAmount>'),
+    taxedInvoice.replace('134.40</x:TaxInclusiveAmount>', '134.41</x:TaxInclusiveAmount>'),
+    taxedInvoice.replace('120.00</x:TaxExclusiveAmount>', '120.01</x:TaxExclusiveAmount>'),
+    taxedInvoice.replace('<x:ID>PST</x:ID>', '<x:ID>GST</x:ID>'),
+    taxedInvoice.replace('currencyID="CAD">6.00</x:TaxAmount>', 'currencyID="USD">6.00</x:TaxAmount>'),
+    taxedInvoice.replace('<x:ID>standard</x:ID>', ''),
+    taxedInvoice.replace('<y:Price>', taxTotal('GST', 'standard', '6.00') + '<y:Price>'),
+    taxedInvoice.replace('<y:TaxSubtotal>', '<x:TaxIncludedIndicator>true</x:TaxIncludedIndicator><y:TaxSubtotal>'),
+    taxedInvoice.replace('<y:TaxSubtotal>', '<x:RoundingAmount currencyID="CAD">0.01</x:RoundingAmount><y:TaxSubtotal>'),
+    taxedInvoice.replace('<x:DocumentCurrencyCode>CAD</x:DocumentCurrencyCode>',
+      '<x:DocumentCurrencyCode>CAD</x:DocumentCurrencyCode><x:TaxCurrencyCode>USD</x:TaxCurrencyCode>'),
   ]) assert.throws(() => readUblInvoiceForDraft(Buffer.from(broken)))
 })
