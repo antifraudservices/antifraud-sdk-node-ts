@@ -1,4 +1,4 @@
-// Flow contract: a same-origin holder session lists only safe education metadata, submits only selected exact versions and downloads the bounded private Gateway attachment. Denied grants and substituted media produce no download. The printable format carries the same exact selection and accepts only a PDF.
+// Flow contract: a same-origin holder session lists only safe education metadata, submits only selected exact versions and downloads the bounded private Gateway attachment. Denied grants and substituted media produce no download. The printable format carries the same exact selection and an optional supported paper size and accepts only a PDF.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -61,13 +61,15 @@ test('lists available versions and forwards a private attachment for an explicit
 test('forwards only authorized printable annex requests as bounded PDF downloads', async () => {
   let outlet = 'application/pdf'
   let requests = 0
+  let gatewayQuery
   const pdf = '%PDF-1.4'
   const route = sdk.createEducationBookletRoute({
     portalOrigin: portal, gatewayEndpoint: gateway,
     resolveSession: async () => ({gatewayAccessToken: 'scoped'}),
     fetch: async (url, init) => {
       requests++
-      assert.equal(String(url), gateway + '/v1/document-index/education-booklets?format=proof-annex')
+      assert.equal(new URL(url).pathname, '/v1/document-index/education-booklets')
+      gatewayQuery = new URL(url).search
       assert.equal(new Headers(init.headers).get('authorization'), 'Bearer scoped')
       assert.deepEqual(JSON.parse(init.body), {credentialVersions: [version]})
       return new Response(pdf, {headers: {'content-type': outlet, 'content-length': String(pdf.length)}})
@@ -79,6 +81,9 @@ test('forwards only authorized printable annex requests as bounded PDF downloads
   }))
   assert.equal((await post('format=proof-annex', 'https://other.example')).status, 403)
   assert.equal((await post('format=proof-annex&extra=1')).status, 400)
+  for (const query of ['paper=letter', 'format=proof-annex&paper=a3', 'format=proof-annex&paper=a4&paper=letter']) {
+    assert.equal((await post(query)).status, 400)
+  }
   assert.equal(requests, 0)
   const reply = await post('format=proof-annex')
   assert.equal(reply.status, 200)
@@ -86,6 +91,11 @@ test('forwards only authorized printable annex requests as bounded PDF downloads
   assert.equal(reply.headers.get('content-disposition'), 'attachment; filename="education-booklet-annex.pdf"')
   assert.equal(reply.headers.get('cache-control'), 'no-store')
   assert.equal(await reply.text(), pdf)
+  assert.equal(gatewayQuery, '?format=proof-annex')
+  assert.equal((await post('format=proof-annex&paper=letter')).status, 200)
+  assert.equal(gatewayQuery, '?format=proof-annex&paper=letter')
+  assert.equal((await post('paper=a4&format=proof-annex')).status, 200)
+  assert.equal(gatewayQuery, '?format=proof-annex&paper=a4')
   outlet = media
   assert.equal((await post('format=proof-annex')).status, 502)
 })

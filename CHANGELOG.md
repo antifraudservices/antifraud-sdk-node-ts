@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Forward A4 or US Letter through the authenticated agreement and education proof annex routes. Validate paper choices independently from source authorization.
 - Deliver an exact submitted ERPNext Sales Invoice PDF from the enrolled supplier to its approved recipient through DIDComm, inline or by a protected link, with deterministic Gateway receipt recovery.
 
 - Keep authenticated DIDComm document delivery on the approved HTTPS endpoint and accept only a bounded JSON receipt before saving delivery continuity.

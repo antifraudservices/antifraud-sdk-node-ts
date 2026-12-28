@@ -1,4 +1,4 @@
-// Flow contract: fetch an agreement's reviewed bytes through the scoped BFF, verify the original, and require the same signing payload at approval. Only the trusted current wallet connection is invoked. Reject cross-origin requests, changed payloads, wrong originals, extra authority fields and invalid Gateway receipts. Preserve printable and package availability for completed inbox entries with current export permission. A filing owner can submit only an approved agreement version for invitation publication. Download a completed agreement only through the authenticated same-origin route and forward the bounded private package or printable annex in its declared format.
+// Flow contract: fetch an agreement's reviewed bytes through the scoped BFF, verify the original, and require the same signing payload at approval. Only the trusted current wallet connection is invoked. Reject cross-origin requests, changed payloads, wrong originals, extra authority fields and invalid Gateway receipts. Preserve printable and package availability for completed inbox entries with current export permission. A filing owner can submit only an approved agreement version for invitation publication. Download a completed agreement only through the authenticated same-origin route and forward the bounded private package or printable annex in its declared format and supported paper size.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -160,6 +160,13 @@ test('streams the offline agreement with only the authorized source credential',
   assert.equal(annex.headers.get('content-disposition'), 'attachment; filename="agreement-signature-annex.pdf"')
   assert.deepEqual(Buffer.from(await annex.arrayBuffer()), pdf)
   assert.equal(gatewayQuery, '?format=proof-annex')
+  for (const query of ['&paper=letter', '&format=proof-annex&paper=a3', '&format=proof-annex&paper=a4&paper=letter']) {
+    assert.equal((await download(query)).status, 400)
+  }
+  const letter = await download('&format=proof-annex&paper=letter')
+  assert.equal(letter.status, 200)
+  assert.deepEqual(Buffer.from(await letter.arrayBuffer()), pdf)
+  assert.equal(gatewayQuery, '?format=proof-annex&paper=letter')
   response = () => new Response(null, {status: 403})
   assert.equal((await download()).status, 403)
   response = () => new Response(bytes, {headers: {...headers, 'content-length': String(bytes.byteLength - 1)}})
