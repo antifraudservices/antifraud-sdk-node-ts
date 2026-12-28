@@ -857,12 +857,15 @@ export class AntifraudGatewayClient {
     return {entries: items, ...(nextCursor ? {nextCursor} : {})}
   }
 
-  async downloadEducationBooklet(versions: readonly string[]): Promise<Readonly<{body: ReadableStream<Uint8Array>; size: number}>> {
+  async downloadEducationBooklet(versions: readonly string[], format?: 'proof-annex'): Promise<Readonly<{body: ReadableStream<Uint8Array>; size: number}>> {
     if (!Array.isArray(versions) || !versions.length || versions.length > 16 || new Set(versions).size !== versions.length
       || versions.some(version => typeof version !== 'string')) throw new TypeError('Invalid education booklet selection.')
     versions.forEach(assertSha3_384EvidenceContentId)
-    const response = await this.#requestProtectedDocument(educationPath, 'POST', {credentialVersions: versions}, 'education booklet')
-    return readProtectedAttachment(response, educationBookletMediaType, maximumEducationPackageBytes, 'education booklet')
+    if (format !== undefined && format !== 'proof-annex') throw new TypeError('Invalid education download format.')
+    const query = format ? new URLSearchParams({format}) : undefined
+    const response = await this.#requestProtectedDocument(educationPath, 'POST', {credentialVersions: versions}, 'education booklet', query)
+    return readProtectedAttachment(response, format ? 'application/pdf' : educationBookletMediaType,
+      format ? 12 * 1024 * 1024 : maximumEducationPackageBytes, 'education booklet')
   }
 
   async downloadAgreementOfflinePackage(manifestVersion: string, format?: 'proof-annex') {

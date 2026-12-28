@@ -45,16 +45,18 @@ export function createEducationBookletRoute(config: EducationPortalConfiguration
         return answer(await sdk.listEducationBookletItems(after ?? undefined), 200)
       }
 
+      const printable = url.search === '?format=proof-annex'
       const command = await readDocumentPortalJson(request)
       const versions = command?.credentialVersions
-      if (url.search || !command || Object.keys(command).length !== 1 || !Array.isArray(versions)
+      if ((url.search && !printable) || !command || Object.keys(command).length !== 1 || !Array.isArray(versions)
         || !versions.length || versions.length > 16 || new Set(versions).size !== versions.length
         || versions.some(version => typeof version !== 'string' || !reference.test(version))) {
         return answer({error: 'Invalid education booklet selection.'}, 400)
       }
-      const {body, size} = await sdk.downloadEducationBooklet(versions)
-      return new Response(body, {headers: {'content-type': educationBookletMediaType,
-        'content-disposition': 'attachment; filename="education-booklet.json"', 'content-length': String(size),
+      const {body, size} = await sdk.downloadEducationBooklet(versions, printable ? 'proof-annex' : undefined)
+      const filename = printable ? 'education-booklet-annex.pdf' : 'education-booklet.json'
+      return new Response(body, {headers: {'content-type': printable ? 'application/pdf' : educationBookletMediaType,
+        'content-disposition': 'attachment; filename="' + filename + '"', 'content-length': String(size),
         'cache-control': 'no-store', 'x-content-type-options': 'nosniff'}})
     } catch (error) {
       const status = error instanceof GatewayProtectedRequestError && [400, 401, 403, 404, 409].includes(error.status)
