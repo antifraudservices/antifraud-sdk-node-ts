@@ -407,6 +407,16 @@ the signed amounts to the destination. Rate selection, tax-inclusive
 pricing, withholding, line taxes and currency conversion are separate from
 this draft profile. [OASIS UBL Invoice specification](https://docs.oasis-open.org/ubl/os-UBL-2.3/mod/summary/reports/UBL-Invoice-2.3.html)
 
+The projection keeps `issueDate` and `dueDate` separate from the optional
+`invoicePeriods` and `actualDeliveryDates` on the invoice and its lines.
+Periods keep each declared date bound and retain source order. An open
+period can have only one bound. Actual delivery dates come from
+`Delivery/ActualDeliveryDate`. Requested delivery and dates absent from
+the document supply no actual delivery date. Reversed periods, invalid
+calendar dates and repeated date fields inside a single period or
+delivery fail the draft projection. The projection does not decide
+whether a contract or policy permits the charge.
+
 For an issued ERPNext Sales Invoice, the trusted source binding can supply
 `taxAccounts` with an exact ERP account name, scheme ID and category ID.
 The source verifies the invoice totals, delivery chain and approved tax

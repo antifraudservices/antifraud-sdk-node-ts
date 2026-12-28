@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve declared invoice periods and actual delivery dates from the UBL header and lines independently of issue and due dates.
+
 - Forward selected education credential versions to the private printable annex endpoint and validate its PDF response.
 
 - Publish approved agreement invitations through the authenticated same-origin portal route.
