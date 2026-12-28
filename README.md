@@ -399,6 +399,20 @@ and rechecks both proofs before returning the files and accounting data.
 The ERP adapter remains responsible for company and supplier mapping,
 idempotent draft creation, authoritative readback and posting policy.
 
+
+The CAD and USD draft projection can preserve declared additive tax
+subtotals when each has a unique scheme and category. The parser checks the
+declared tax totals and the line sum against the payable amount. It carries
+the signed amounts to the destination. Rate selection, tax-inclusive
+pricing, withholding, line taxes and currency conversion are separate from
+this draft profile. [OASIS UBL Invoice specification](https://docs.oasis-open.org/ubl/os-UBL-2.3/mod/summary/reports/UBL-Invoice-2.3.html)
+
+For an issued ERPNext Sales Invoice, the trusted source binding can supply
+`taxAccounts` with an exact ERP account name, scheme ID and category ID.
+The source verifies the invoice totals, delivery chain and approved tax
+rows before returning the original private PDF. The tax classification
+comes from the server's installation mapping.
+
 ## ERPNext sales invoice evidence
 
 The server-side ERPNext evidence reader can use `readSalesInvoice` to

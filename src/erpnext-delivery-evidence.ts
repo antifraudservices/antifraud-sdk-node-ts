@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto'
 import {assertSha3_384EvidenceContentId, buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
+import type {UblDeclaredTax} from './ubl-invoice.js'
 
 export type ErpNextDeliveryBinding = Readonly<{
   /** Resolved from the enrolled ERP installation and explicit counterpart mapping. */
@@ -11,7 +12,13 @@ export type ErpNextDeliveryBinding = Readonly<{
   contentId: string
 }>
 
-export type ErpNextSalesInvoiceBinding = ErpNextDeliveryBinding & Readonly<{salesInvoice: string}>
+type SalesTaxAccount = Readonly<{accountHead: string; schemeId: string; categoryId: string}>
+
+export type ErpNextSalesInvoiceBinding = ErpNextDeliveryBinding & Readonly<{
+  salesInvoice: string
+  /** Optional supplier-side classification of exact approved ERP tax accounts. */
+  taxAccounts?: readonly SalesTaxAccount[]
+}>
 
 type ReaderConfiguration = Readonly<{
   endpoint: string
@@ -88,9 +95,9 @@ export function createErpNextDeliveryEvidenceReader(config: ReaderConfiguration)
       }
     },
     async readSalesInvoice(input: ErpNextSalesInvoiceBinding) {
-      const expected = {...input}
-      if (typeof expected.salesInvoice !== 'string' || !reference.test(expected.salesInvoice)) return
       try {
+        const expected = structuredClone(input)
+        if (typeof expected.salesInvoice !== 'string' || !reference.test(expected.salesInvoice)) return
         const context = await readContext(expected)
         if (!context) return
         const record = await context.record('Sales Invoice', expected.salesInvoice)
@@ -110,9 +117,8 @@ function projectSalesInvoice(expected: ErpNextSalesInvoiceBinding, invoice: Row,
   if (invoice.docstatus !== 1 || invoice.is_return !== 0 || invoice.return_against
     || invoice.company !== expected.company || invoice.customer !== expected.customer
     || (currency !== 'CAD' && currency !== 'USD') || !isDate(issueDate) || !isDate(dueDate)
-    || invoice.net_total !== invoice.grand_total || ![invoice.total_taxes_and_charges, invoice.discount_amount,
-      invoice.rounding_adjustment].every(amount => amount === 0)
-    || !Array.isArray(invoice.taxes) || invoice.taxes.length
+    || invoice.discount_amount !== 0 || invoice.rounding_adjustment !== 0
+    || !Array.isArray(invoice.taxes) || invoice.taxes.length > 64
     || !Array.isArray(invoice.items) || !invoice.items.length || invoice.items.length > 500) return
 
   const deliveries = new Map<string, Row>()
@@ -143,9 +149,31 @@ function projectSalesInvoice(expected: ErpNextSalesInvoiceBinding, invoice: Row,
     lines.push({lineId: line.name, itemId: line.item_code, quantity: String(line.qty), unit: line.uom,
       unitPrice: (line.rate as number).toFixed(2), lineAmount: (line.amount as number).toFixed(2)})
   }
-  if (total !== scaled(invoice.grand_total, 2)) return
+  const taxes = projectSalesTaxes(invoice.taxes, expected.taxAccounts ?? [])
+  if (!taxes) return
+  const taxTotal = taxes.reduce((sum, row) => sum + scaled(Number(row.amount), 2), 0n)
+  if (total !== scaled(invoice.net_total, 2) || taxTotal !== scaled(invoice.total_taxes_and_charges, 2)
+    || total + taxTotal !== scaled(invoice.grand_total, 2)) return
   return {invoiceId: expected.salesInvoice, issueDate, dueDate, currency,
-    payableAmount: (invoice.grand_total as number).toFixed(2), lines}
+    payableAmount: (invoice.grand_total as number).toFixed(2), lines, ...(taxes.length ? {taxes} : {})}
+}
+
+function projectSalesTaxes(rows: readonly unknown[], accounts: readonly SalesTaxAccount[]): UblDeclaredTax[] | undefined {
+  const taxes = []
+  const classifications = new Set<string>()
+  for (const row of rows) {
+    if (!isObject(row) || row.charge_type !== 'Actual' || row.included_in_print_rate !== 0
+      || (row.tax_amount_after_discount_amount !== undefined && row.tax_amount_after_discount_amount !== row.tax_amount)) return
+    const approved = accounts.filter(account => account.accountHead === row.account_head)
+    if (approved.length !== 1 || typeof row.tax_amount !== 'number' || scaled(row.tax_amount, 2) < 0n) return
+    const {schemeId, categoryId} = approved[0]!
+    if (!reference.test(schemeId) || !reference.test(categoryId)) return
+    const classification = JSON.stringify([schemeId, categoryId])
+    if (classifications.has(classification)) return
+    classifications.add(classification)
+    taxes.push({schemeId, categoryId, amount: row.tax_amount.toFixed(2)})
+  }
+  return taxes
 }
 
 function isDate(value: unknown): value is string {
