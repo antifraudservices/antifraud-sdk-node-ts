@@ -3,6 +3,7 @@
 // its canonical SHA3-384 MediaObject; (3) deliver the Schema.org graph and DIDComm attachment over authenticated HTTP;
 // (4) persist only opaque idempotency continuity; (5) reject tampering and browser-owned authority before transport.
 // Authorization invariant: the caller cannot select sender, recipient or DIDComm service.
+// The HTTP request stays at the approved HTTPS service and only a bounded JSON receipt yields continuity.
 // Persistence invariant: the receipt store and returned receipt contain neither PDF bytes nor bearer credentials.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
@@ -54,7 +55,13 @@ function input(attachment) {
   })
 }
 
-function fixture() {
+function fixture({
+  respond = () => Response.json({
+    deliveryReference: 'urn:delivery:node-opaque',
+    deliveredAt: '2026-10-18T20:00:00.000Z',
+  }),
+  endpoint = 'https://recipient.example/didcomm',
+} = {}) {
   const requests = []
   const receipts = new Map()
   const controller = createTrustedDocumentDeliveryController({
@@ -62,7 +69,7 @@ function fixture() {
     resolveTrustedContext: async () => ({
       senderReference: 'did:example:sender',
       recipientReference: 'did:example:recipient',
-      serviceReference: 'https://recipient.example/didcomm',
+      serviceReference: endpoint,
     }),
     allowedMediaTypes: ['application/pdf'],
     maxInlineBytes: 1024,
@@ -72,10 +79,7 @@ function fixture() {
     },
     fetch: async (url, init) => {
       requests.push({url: String(url), init})
-      return new Response(JSON.stringify({
-        deliveryReference: 'urn:delivery:node-opaque',
-        deliveredAt: '2026-10-18T20:00:00.000Z',
-      }), {status: 202, headers: {'content-type': 'application/json'}})
+      return respond()
     },
   })
   return {controller, receipts, requests}
@@ -96,6 +100,9 @@ test('delivers an integrity-verified minimal PDF through the released Core contr
   assert.equal(requests.length, 1)
   assert.equal(requests[0].url, 'https://recipient.example/didcomm')
   assert.equal(requests[0].init.headers.authorization, 'Bearer opaque-bearer')
+  assert.equal(requests[0].init.redirect, 'error')
+  assert.equal(requests[0].init.cache, 'no-store')
+  assert.ok(requests[0].init.signal instanceof AbortSignal)
   const wire = JSON.parse(requests[0].init.body)
   assert.equal(wire.from, 'did:example:sender')
   assert.deepEqual(wire.to, ['did:example:recipient'])
@@ -147,4 +154,23 @@ test('rejects tampered bytes, disallowed media, oversized inline files and calle
     trustedContext: {senderReference: 'did:example:browser'},
   }), /server-owned routing/i)
   assert.equal(requests.length, 0)
+})
+
+test('bounds delivery receipts and refuses unexpected destinations before sending', async () => {
+  const request = input({kind: 'inline', mediaObject: minimalPdfMediaObject, bytes: minimalPdfBytes})
+  const redirected = fixture({respond: () => new Response('ignored', {status: 307})})
+  await assert.rejects(redirected.controller.deliver(request), /HTTP 307/)
+  assert.equal(redirected.receipts.size, 0)
+  const oversized = fixture({respond: () => Response.json({deliveryReference: 'ref', deliveredAt: '2026-10-18T20:00:00.000Z',
+    ignored: ' '.repeat(16 * 1024)})})
+  await assert.rejects(oversized.controller.deliver(request), /receipt.*size/i)
+  assert.equal(oversized.receipts.size, 0)
+  const invalid = fixture({respond: () => Response.json({deliveryReference: {}, deliveredAt: '2026-10-18T20:00:00.000Z'})})
+  await assert.rejects(invalid.controller.deliver(request), /deliveryReference/)
+  assert.equal(invalid.receipts.size, 0)
+  for (const endpoint of ['https://user:password@recipient.example/didcomm', 'https://recipient.example/didcomm#other']) {
+    const target = fixture({endpoint})
+    await assert.rejects(target.controller.deliver(request), /trusted.*HTTPS/)
+    assert.equal(target.requests.length, 0)
+  }
 })
