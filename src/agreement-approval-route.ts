@@ -82,6 +82,12 @@ export function createAgreementApprovalRoute(config: AgreementPortalConfiguratio
           signing: review.signing, walletAvailable: !!session.signReviewedAgreement, reviewBinding: reviewBinding(review)}, 200)
       }
 
+      if (url.search === '?action=publish-invitations') {
+        const value = await readDocumentPortalJson(request)
+        if (!value || Object.keys(value).length !== 1 || typeof value.manifestVersion !== 'string'
+          || !versionShape.test(value.manifestVersion)) return answer({error: 'Invalid agreement invitation request.'}, 400)
+        return answer(await sdk.publishAgreementInvitations(value.manifestVersion), 200)
+      }
       const command = await approvalInput(request)
       if (url.search || !command) return answer({error: 'Invalid agreement approval.'}, 400)
       if (!session.signReviewedAgreement) return answer({error: 'An enrolled signing wallet is required.'}, 403)
