@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Publish approved agreement invitations through the authenticated same-origin portal route.
+
 - Preserve the authorized printable annex capability in agreement inbox entries.
 
 - Forward the printable agreement signature annex through the authenticated agreement download handler.

@@ -1,4 +1,4 @@
-// Flow contract: fetch an agreement's reviewed bytes through the scoped BFF, verify the original, and require the same signing payload at approval. Only the trusted current wallet connection is invoked. Reject cross-origin requests, changed payloads, wrong originals, extra authority fields and invalid Gateway receipts. Preserve printable and package availability for completed inbox entries with current export permission. Download a completed agreement only through the authenticated same-origin route and forward the bounded private package or printable annex in its declared format.
+// Flow contract: fetch an agreement's reviewed bytes through the scoped BFF, verify the original, and require the same signing payload at approval. Only the trusted current wallet connection is invoked. Reject cross-origin requests, changed payloads, wrong originals, extra authority fields and invalid Gateway receipts. Preserve printable and package availability for completed inbox entries with current export permission. A filing owner can submit only an approved agreement version for invitation publication. Download a completed agreement only through the authenticated same-origin route and forward the bounded private package or printable annex in its declared format.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -112,6 +112,10 @@ test('lists only safe addressed invitation summaries with a scoped continuation'
   assert.deepEqual(await (await request('inbox=1&after=' + after)).json(), {entries: [printable], nextCursor})
   current = {entries: [{...printable, canExportOffline: undefined}], nextCursor}
   assert.equal((await request('inbox=1&after=' + after)).status, 502)
+  current = {entries: [], canPublishInvitations: true}
+  assert.deepEqual(await (await request('inbox=1&after=' + after)).json(), {entries: [], canPublishInvitations: true})
+  current = {entries: [], canPublishInvitations: 'true'}
+  assert.equal((await request('inbox=1&after=' + after)).status, 502)
   current = {entries: [{...entry, canExportOffline: true}], nextCursor}
   assert.equal((await request('inbox=1&after=' + after)).status, 502)
   current = {entries: [{...entry, status: 'complete'}], nextCursor}
@@ -162,4 +166,31 @@ test('streams the offline agreement with only the authorized source credential',
   await assert.rejects((await download()).arrayBuffer(), /Invalid agreement attachment size/u)
   response = () => new Response(bytes, {headers: {...headers, 'content-type': 'text/html'}})
   assert.equal((await download()).status, 502)
+})
+
+test('publishes an approved agreement version through the authenticated same-origin BFF', async () => {
+  let requests = 0
+  const route = sdk.createAgreementApprovalRoute({
+    portalOrigin: portal, gatewayEndpoint: gateway,
+    resolveSession: async () => ({gatewayAccessToken: 'scoped'}),
+    fetch: async (target, init) => {
+      requests++
+      assert.equal(new URL(target).pathname, '/v1/document-index/agreements/invitations')
+      assert.equal(init.method, 'POST')
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer scoped')
+      assert.deepEqual(JSON.parse(init.body), {manifestVersion: version})
+      return Response.json({status: 'published', manifestVersion: version})
+    },
+  })
+  const publish = (body, origin = portal) => route(new Request(portal + '/api/documents/agreements?action=publish-invitations', {
+    method: 'POST', body: JSON.stringify(body),
+    headers: {cookie: 'session=controller', origin, 'content-type': 'application/json'},
+  }))
+  assert.equal((await publish({manifestVersion: version}, 'https://other.example')).status, 403)
+  assert.equal((await publish({manifestVersion: version, participants: ['caller-selected']})).status, 400)
+  assert.equal(requests, 0)
+  const result = await publish({manifestVersion: version})
+  assert.equal(result.status, 200)
+  assert.deepEqual(await result.json(), {status: 'published', manifestVersion: version})
+  assert.equal(requests, 1)
 })

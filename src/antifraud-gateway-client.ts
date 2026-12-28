@@ -875,20 +875,35 @@ export class AntifraudGatewayClient {
     return readProtectedAttachment(response, format ? 'application/pdf' : agreementOfflineMediaType, 12 * 1024 * 1024, 'agreement')
   }
 
+  async publishAgreementInvitations(manifestVersion: string): Promise<Readonly<{manifestVersion: string; status: 'published'}>> {
+    assertSha3_384EvidenceContentId(manifestVersion)
+    const response = await this.#requestProtectedDocument(
+      `${agreementPath}/invitations`, 'POST', {manifestVersion}, 'agreement approval',
+    )
+    const receipt = await readProtectedDocumentJson(response, 2048)
+    if (receipt.manifestVersion !== manifestVersion || receipt.status !== 'published') {
+      throw new Error('Invalid Gateway agreement publication receipt.')
+    }
+    return {manifestVersion, status: 'published'}
+  }
+
   async listAgreementInvitations(after?: string): Promise<Readonly<{
     entries: readonly AgreementInvitation[]
     nextCursor?: string
+    canPublishInvitations?: true
   }>> {
     if (after !== undefined && !agreementCursor.test(after)) throw new TypeError('Invalid agreement invitation cursor.')
     const path = `${agreementPath}/invitations`
     const response = await this.#requestProtectedDocument(path, 'GET', undefined, 'agreement approval', after)
     const page = await readProtectedDocumentJson(response, 32768)
-    const {entries, nextCursor} = page
+    const {entries, nextCursor, canPublishInvitations} = page
     if (!Array.isArray(entries) || entries.length > 25
-      || (nextCursor !== undefined && (typeof nextCursor !== 'string' || !agreementCursor.test(nextCursor)))) {
+      || (nextCursor !== undefined && (typeof nextCursor !== 'string' || !agreementCursor.test(nextCursor)))
+      || (canPublishInvitations !== undefined && canPublishInvitations !== true)) {
       throw new Error('Invalid Gateway agreement invitation page.')
     }
-    return {entries: entries.map(parseAgreementInvitation), ...(nextCursor ? {nextCursor} : {})}
+    return {entries: entries.map(parseAgreementInvitation), ...(nextCursor ? {nextCursor} : {}),
+      ...(canPublishInvitations === true ? {canPublishInvitations} : {})}
   }
 
   async prepareAgreementApproval(manifestVersion: string): Promise<AgreementSigningRequest> {
