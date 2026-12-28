@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Forward the printable agreement signature annex through the authenticated agreement download handler.
+
 - Preserve reconciled CAD and USD invoice header taxes from UBL and approved ERPNext sales tax accounts.
 
 - Discover complete accounting invoice pairs and confirm draft access across bounded Gateway disclosure pages.

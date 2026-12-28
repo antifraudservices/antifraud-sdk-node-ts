@@ -1,4 +1,4 @@
-// Flow contract: fetch an agreement's reviewed bytes through the scoped BFF, verify the original, and require the same signing payload at approval. Only the trusted current wallet connection is invoked. Reject cross-origin requests, changed payloads, wrong originals, extra authority fields and invalid Gateway receipts. Preserve only a valid export permission for a completed inbox item. Download a completed agreement only through the authenticated same-origin route and forward the bounded private attachment.
+// Flow contract: fetch an agreement's reviewed bytes through the scoped BFF, verify the original, and require the same signing payload at approval. Only the trusted current wallet connection is invoked. Reject cross-origin requests, changed payloads, wrong originals, extra authority fields and invalid Gateway receipts. Preserve only a valid export permission for a completed inbox item. Download a completed agreement only through the authenticated same-origin route and forward the bounded private package or printable annex in its declared format.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -119,11 +119,13 @@ test('streams the offline agreement with only the authorized source credential',
   const bytes = Buffer.from('{"profile":"offline-agreement-package-v1"}')
   const headers = {'content-type': mediaType, 'content-length': String(bytes.byteLength)}
   let response = () => new Response(bytes, {headers})
+  let gatewayQuery
   const route = sdk.createAgreementApprovalRoute({
     portalOrigin: portal, gatewayEndpoint: gateway,
     resolveSession: async cookie => cookie === 'session=owner' ? {gatewayAccessToken: 'scoped'} : undefined,
     fetch: async (target, init) => {
       assert.equal(new URL(target).pathname, '/v1/document-index/agreements/' + version + '/offline-package')
+      gatewayQuery = new URL(target).search
       assert.equal(init.redirect, 'error')
       assert.equal(new Headers(init.headers).get('authorization'), 'Bearer scoped')
       return response()
@@ -139,6 +141,16 @@ test('streams the offline agreement with only the authorized source credential',
   assert.equal(result.headers.get('cache-control'), 'no-store')
   assert.equal(result.headers.get('content-disposition'), 'attachment; filename="agreement-offline.json"')
   assert.deepEqual(Buffer.from(await result.arrayBuffer()), bytes)
+  assert.equal((await download('&format=proof-annex&format=proof-annex')).status, 400)
+  assert.equal((await download('&format=proof-annex')).status, 502)
+  const pdf = Buffer.from('%PDF-1.4 fixture')
+  response = () => new Response(pdf, {headers: {'content-type': 'application/pdf', 'content-length': String(pdf.length)}})
+  const annex = await download('&format=proof-annex')
+  assert.equal(annex.status, 200)
+  assert.equal(annex.headers.get('content-type'), 'application/pdf')
+  assert.equal(annex.headers.get('content-disposition'), 'attachment; filename="agreement-signature-annex.pdf"')
+  assert.deepEqual(Buffer.from(await annex.arrayBuffer()), pdf)
+  assert.equal(gatewayQuery, '?format=proof-annex')
   response = () => new Response(null, {status: 403})
   assert.equal((await download()).status, 403)
   response = () => new Response(bytes, {headers: {...headers, 'content-length': String(bytes.byteLength - 1)}})

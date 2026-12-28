@@ -57,12 +57,15 @@ export function createAgreementApprovalRoute(config: AgreementPortalConfiguratio
         }
         const version = url.searchParams.get('version')
         if (url.searchParams.has('offline')) {
+          const format = url.searchParams.get('format')
           if (!version || !versionShape.test(version) || url.searchParams.get('offline') !== '1'
-            || [...url.searchParams].length !== 2) return answer({error: 'Invalid agreement download.'}, 400)
-          const {body, size} = await sdk.downloadAgreementOfflinePackage(version)
+            || (format !== null && format !== 'proof-annex')
+            || [...url.searchParams].length !== (format ? 3 : 2)) return answer({error: 'Invalid agreement download.'}, 400)
+          const {body, size} = await sdk.downloadAgreementOfflinePackage(version, format ?? undefined)
+          const filename = format ? 'agreement-signature-annex.pdf' : 'agreement-offline.json'
           return new Response(body, {headers: {
-            'content-type': agreementOfflineMediaType, 'content-length': String(size),
-            'content-disposition': 'attachment; filename="agreement-offline.json"', 'cache-control': 'no-store',
+            'content-type': format ? 'application/pdf' : agreementOfflineMediaType, 'content-length': String(size),
+            'content-disposition': 'attachment; filename="' + filename + '"', 'cache-control': 'no-store',
             'x-content-type-options': 'nosniff',
           }})
         }
