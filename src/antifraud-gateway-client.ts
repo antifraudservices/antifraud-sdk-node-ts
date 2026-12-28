@@ -862,12 +862,14 @@ export class AntifraudGatewayClient {
     return readProtectedAttachment(response, educationBookletMediaType, maximumEducationPackageBytes, 'education booklet')
   }
 
-  async downloadAgreementOfflinePackage(manifestVersion: string) {
+  async downloadAgreementOfflinePackage(manifestVersion: string, format?: 'proof-annex') {
     assertSha3_384EvidenceContentId(manifestVersion)
+    if (format !== undefined && format !== 'proof-annex') throw new TypeError('Invalid agreement download format.')
+    const query = format ? new URLSearchParams({format}) : undefined
     const response = await this.#requestProtectedDocument(
-      `${agreementPath}/${manifestVersion}/offline-package`, 'GET', undefined, 'agreement approval',
+      `${agreementPath}/${manifestVersion}/offline-package`, 'GET', undefined, 'agreement approval', query,
     )
-    return readProtectedAttachment(response, agreementOfflineMediaType, 12 * 1024 * 1024, 'agreement')
+    return readProtectedAttachment(response, format ? 'application/pdf' : agreementOfflineMediaType, 12 * 1024 * 1024, 'agreement')
   }
 
   async listAgreementInvitations(after?: string): Promise<Readonly<{
