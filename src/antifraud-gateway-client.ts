@@ -206,6 +206,7 @@ export type AgreementInvitation = Readonly<{
   signedCount: number
   requiredCount: number
   canExportOffline?: true
+  canExportProofAnnex?: true
 }>
 
 const agreementCursor = /^[0-9a-f]{64}$/u
@@ -294,7 +295,8 @@ async function readProtectedAttachment(response: Response, mediaType: string, ma
 
 function parseAgreementInvitation(value: unknown): AgreementInvitation {
   if (!value || typeof value !== 'object') throw new Error('Invalid Gateway agreement invitation.')
-  const {agreementReference, manifestVersion, signing, status, signedCount, requiredCount, canExportOffline} = value as Partial<AgreementInvitation>
+  const {agreementReference, manifestVersion, signing, status, signedCount, requiredCount,
+    canExportOffline, canExportProofAnnex} = value as Partial<AgreementInvitation>
   if (typeof agreementReference !== 'string' || !agreementRef.test(agreementReference) || typeof manifestVersion !== 'string'
     || (signing !== 'independent' && signing !== 'ordered')
     || (status !== 'ready' && status !== 'waiting' && status !== 'signed' && status !== 'complete')
@@ -302,12 +304,13 @@ function parseAgreementInvitation(value: unknown): AgreementInvitation {
     || typeof requiredCount !== 'number' || !Number.isInteger(requiredCount) || requiredCount < 2 || requiredCount > 16
     || signedCount > requiredCount || (status === 'complete') !== (signedCount === requiredCount)
     || (canExportOffline !== undefined && (canExportOffline !== true || status !== 'complete'))
+    || (canExportProofAnnex !== undefined && (canExportProofAnnex !== true || canExportOffline !== true))
     || (status === 'waiting' && signing !== 'ordered') || (status === 'signed' && signedCount < 1)) {
     throw new Error('Invalid Gateway agreement invitation.')
   }
   assertSha3_384EvidenceContentId(manifestVersion)
   return {agreementReference, manifestVersion, signing, status, signedCount, requiredCount,
-    ...(canExportOffline ? {canExportOffline} : {})}
+    ...(canExportOffline ? {canExportOffline} : {}), ...(canExportProofAnnex ? {canExportProofAnnex} : {})}
 }
 
 function decodeProtectedDocumentBytes(value: unknown, limit: number): Uint8Array {
