@@ -6,6 +6,7 @@ import {
   GatewayProtectedRequestError, prepareConfidentialArtifactUpload,
 } from './antifraud-gateway-client.js'
 import {readDocumentPortalJson} from './document-portal-json.js'
+import type {RegisteredInvoiceCommunication} from './invoice-verification-communication.js'
 
 type DocumentProviderChoice = Readonly<{reference: string; label: string}>
 type PortalSession = Readonly<{
@@ -16,6 +17,7 @@ type SectionPortalConfiguration = Readonly<{
   portalOrigin: string
   gatewayEndpoint: string
   resolveSession(cookie: string): Promise<PortalSession | undefined>
+  resolveSectionCommunication?(cookie: string): Promise<RegisteredInvoiceCommunication | undefined>
   allowLoopbackTest?: boolean
   fetch?: typeof fetch
 }>
@@ -35,10 +37,14 @@ export async function serveConfiguredDocumentSections(request: Request): Promise
   if (!portalOrigin || !gatewayEndpoint || !modulePath || !isAbsolute(modulePath) || !modulePath.endsWith('.cjs')) return unavailable()
   try {
     const resolve = process.getBuiltinModule('node:module')?.createRequire(modulePath)
-    const source = resolve?.(modulePath) as {resolveDocumentSession?: SectionPortalConfiguration['resolveSession']}
+    const source = resolve?.(modulePath) as {resolveDocumentSession?: SectionPortalConfiguration['resolveSession'];
+      resolveSectionCommunication?: SectionPortalConfiguration['resolveSectionCommunication']}
     if (typeof source?.resolveDocumentSession !== 'function') return unavailable()
+    const registered = process.env.ANTIFRAUD_DOCUMENT_REGISTERED_SECTION_READS === 'true'
+    if (registered && typeof source.resolveSectionCommunication !== 'function') return unavailable()
     return await createDocumentSectionRoute({
       portalOrigin, gatewayEndpoint, resolveSession: source.resolveDocumentSession,
+      ...(registered && source.resolveSectionCommunication ? {resolveSectionCommunication: source.resolveSectionCommunication} : {}),
       allowLoopbackTest: process.env.NODE_ENV !== 'production' && process.env.ANTIFRAUD_DOCUMENT_LOOPBACK_TEST === 'true',
     })(request)
   } catch {
@@ -65,17 +71,27 @@ export function createDocumentSectionRoute(config: SectionPortalConfiguration) {
     try {
       const session = await config.resolveSession(cookie)
       if (!session?.gatewayAccessToken) return answer({error: 'Sign in to open your document sections.'}, 401)
+      const params = new URL(request.url).searchParams
+      const section = params.get('section')
+      if (!(reading && params.size === 0)
+        && (!section || !documentSectionId.test(section) || params.getAll('section').length !== 1)) return invalid()
+      if (config.resolveSectionCommunication && (!reading || params.has('entry'))) {
+        return answer({error: 'This document operation is unavailable on the registered transport.'}, 503)
+      }
+      const communication = await config.resolveSectionCommunication?.(cookie)
+      if (config.resolveSectionCommunication && !communication) {
+        return answer({error: 'Document sections are unavailable on this portal.'}, 503)
+      }
       const sdk = new AntifraudGatewayClient({
         baseUrl: gateway.origin, allowLocalTestEndpoint: config.allowLoopbackTest === true,
         bearerCredential: async () => session.gatewayAccessToken,
+        ...(communication ? {invoiceCommunication: communication, registeredSectionReads: true} : {}),
         fetch: (input, init) => (config.fetch ?? fetch)(input, {...init, cache: 'no-store', signal: AbortSignal.timeout(30_000)}),
       })
-      const params = new URL(request.url).searchParams
-      const section = params.get('section')
       if (reading && params.size === 0) {
         return answer({sections: await sdk.listDocumentSections(), providers: eligibleProviders(session)}, 200)
       }
-      if (!section || !documentSectionId.test(section) || params.getAll('section').length !== 1) return invalid()
+      if (!section) return invalid()
       return reading ? await readSection(sdk, section, params) : await fileSection(sdk, session, section, params, request)
     } catch (error) {
       if (error instanceof DocumentUploadAdmissionError) {
