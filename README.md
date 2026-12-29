@@ -505,7 +505,7 @@ The ERP adapter remains responsible for company and supplier mapping,
 idempotent draft creation, authoritative readback and posting policy.
 
 
-The CAD and USD draft projection can preserve declared additive tax
+The CAD, USD and EUR draft projection can preserve declared additive tax
 subtotals when each has a unique scheme and category. The parser checks the
 declared tax totals and the line sum against the payable amount. It carries
 the signed amounts to the destination. Rate selection, tax-inclusive
