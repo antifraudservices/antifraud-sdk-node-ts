@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read an exact indexed invoice PDF or UBL under current index authority and recheck its issuer, invoice reference and signed manifest after download.
+
 - Retrieve the separate checkout receipt through two scoped invoice disclosures and verify its returned content identifier.
 
 - Send an explicitly bound sandbox checkout receipt as a distinct exact JSON attachment after both issued invoice originals. Retain deterministic delivery references across retries.
