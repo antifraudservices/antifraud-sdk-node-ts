@@ -2,13 +2,15 @@
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-29
+
+- Pin the published Antifraud Data Utils 0.9.0 contracts.
+
 - Verify exact indexed invoice versions over registered encrypted Communications. Reuse the prepared ciphertext on retry and let the shared PDF BFF resolve a session-bound transport.
 
 - Read the buyer checkout receipt for an exact signed indexed invoice. Check its content identifier and recheck the invoice association before returning bytes.
 
 - Send the exact signed invoice version on protected settlement reads and receipt writes so the Gateway can deny stale versions before consulting the provider.
-
-## 0.7.0 - 2026-12-29
 
 - Discover verified PDF selections from a currently authorized recipient invoice index, retaining pagination and filtering each item by the portal document authority.
 
