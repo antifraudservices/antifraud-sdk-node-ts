@@ -140,6 +140,7 @@ export type FulfillmentReview = Readonly<{
   payload: Uint8Array
 }>
 
+export const invoiceIndexCursorShape = /^[A-Za-z0-9_-]{1,100}$/u
 export const fulfillmentRequestShape = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u
 const fulfillmentPath = '/v1/document-index/fulfillment'
 const fulfillmentReference = /^[^\p{Cc}\p{Cs}]{1,180}$/u
@@ -1019,6 +1020,48 @@ export class AntifraudGatewayClient {
       throw new Error('Invalid Gateway fulfillment request page.')
     }
     return {entries: entries.map(parseFulfillmentRequestSummary), ...(nextCursor ? {nextCursor} : {})}
+  }
+
+  async listIndexedInvoicePdfCandidates(cursor?: string): Promise<Readonly<{
+    entries: readonly Readonly<{artifactId: string; indexedAt: string}>[]; nextCursor?: string
+  }>> {
+    if (cursor !== undefined && !invoiceIndexCursorShape.test(cursor)) throw new TypeError('Invalid invoice index cursor.')
+    const query = cursor ? new URLSearchParams({cursor}) : undefined
+    const response = await this.#requestProtectedDocument('/v1/document-index/invoices', 'GET', undefined, 'document disclosure', query)
+    const {entries, nextCursor} = await readProtectedDocumentJson(response, 32 * 1024)
+    if (!Array.isArray(entries) || entries.length > 25
+      || (nextCursor !== undefined && (typeof nextCursor !== 'string' || !invoiceIndexCursorShape.test(nextCursor)))) {
+      throw new Error('Invalid Gateway invoice index page.')
+    }
+    const pdfs = entries.flatMap(entry => {
+      if (!entry || typeof entry !== 'object' || entry.classification !== 'https://schema.org/Invoice'
+        || typeof entry.artifactId !== 'string' || typeof entry.indexedAt !== 'string'
+        || !Number.isFinite(Date.parse(entry.indexedAt))
+        || !['application/pdf', 'application/xml', 'text/xml'].includes(entry.mediaType)) {
+        throw new Error('Invalid Gateway invoice index entry.')
+      }
+      assertSha3_384EvidenceContentId(entry.artifactId)
+      return entry.mediaType === 'application/pdf' ? [{artifactId: entry.artifactId, indexedAt: entry.indexedAt}] : []
+    })
+    return {entries: pdfs, ...(nextCursor ? {nextCursor} : {})}
+  }
+
+  async readIndexedInvoicePdfProof(artifactId: string): Promise<Readonly<{
+    invoiceReference: string; issuerReference: string; invoiceVersion: string
+  }> | undefined> {
+    assertSha3_384EvidenceContentId(artifactId)
+    const path = '/v1/document-index/invoices/' + artifactId + '/verification'
+    const response = await this.#requestProtectedDocument(path, 'GET', undefined, 'document disclosure')
+    const {status, artifactId: returnedId, invoiceReference, issuerReference, manifestVersion} =
+      await readProtectedDocumentJson(response, 4096)
+    if (returnedId !== artifactId) throw new Error('The indexed invoice proof does not match its original.')
+    if (status === 'no-proof' || status === 'unavailable' || status === 'verification-failed') return undefined
+    if (status !== 'verified' || typeof invoiceReference !== 'string' || !fulfillmentRequestShape.test(invoiceReference)
+      || !isDisclosureReference(issuerReference) || typeof manifestVersion !== 'string') {
+      throw new Error('Invalid Gateway invoice proof.')
+    }
+    assertSha3_384EvidenceContentId(manifestVersion)
+    return {invoiceReference, issuerReference, invoiceVersion: manifestVersion}
   }
 
   /** Resolve the signed invoice's two exact originals under the current index credential. */

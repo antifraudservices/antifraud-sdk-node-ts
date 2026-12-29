@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Discover verified PDF selections from a currently authorized recipient invoice index, retaining pagination and filtering each item by the portal document authority.
+
 - Serve a version-bound invoice balance view with settled amounts and no internal payer, adjudication or receipt references.
 
 - Allow a portal to pin the exact signed invoice version in a PDF attachment URL. Check the pin against the authorized original at both session checks.
