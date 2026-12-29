@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto'
 import {buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
 import type {TrustedDocumentDeliveryContext} from 'antifraud-sdk-core-ts'
+import type {AntifraudGatewayClient, InvoiceIssuanceReview} from './antifraud-gateway-client.js'
 import {createTrustedDocumentDeliveryController} from './didcomm-document-transport.js'
 import {invoiceClassification} from './invoice-upload.js'
 
@@ -62,6 +63,39 @@ export async function deliverIssuedInvoicePair(options: IssuedInvoicePairOptions
   const pdfReceipt = await deliver(pdf, 'pdf', 'application/pdf')
   const ublReceipt = await deliver(ubl, 'ubl', 'application/xml')
   return {pdf: pdfReceipt, ubl: ublReceipt}
+}
+
+type InvoiceSigningIntent = Omit<InvoiceIssuanceReview, 'originals'>
+
+type SignedInvoicePairOptions = IssuedInvoicePairOptions & Readonly<{
+  issuerReference: string
+  gateway: Pick<AntifraudGatewayClient, 'requestInvoiceIssuance' | 'prepareInvoiceIssuance' | 'submitInvoiceIssuanceProof'>
+  decodeManifest: Parameters<AntifraudGatewayClient['prepareInvoiceIssuance']>[1]
+  /** Use the enrolled organization signer and durably retain the exact proof for this intent across retries. */
+  getOrSignInvoiceProof(intent: InvoiceSigningIntent): Promise<string>
+}>
+
+/** Deliver both originals before asking the seller Gateway to register their organization proof. */
+export async function deliverSignedInvoicePair(options: SignedInvoicePairOptions) {
+  const binding = {...options.binding}
+  const {issuerReference, gateway, decodeManifest} = options
+  if (!issuerReference.trim()) throw new TypeError('An approved invoice issuer is required.')
+
+  const delivery = await deliverIssuedInvoicePair({...options, binding})
+  const staged = await gateway.requestInvoiceIssuance(binding.invoiceReference)
+  const {originals, ...intent} = await gateway.prepareInvoiceIssuance(staged.requestId, decodeManifest)
+  const pdf = originals.find(document => document.role === 'invoice-pdf')
+  const ubl = originals.find(document => document.role === 'invoice-ubl')
+  if (staged.invoiceReference !== binding.invoiceReference || intent.invoiceReference !== binding.invoiceReference
+    || intent.requestId !== staged.requestId || intent.manifestVersion !== staged.manifestVersion
+    || intent.issuerReference !== issuerReference
+    || pdf?.contentId !== binding.pdfContentId || ubl?.contentId !== binding.ublContentId) {
+    throw new Error('The approved invoice review differs from the delivered originals or issuer.')
+  }
+  const receiptBinding = {requestId: intent.requestId, manifestVersion: intent.manifestVersion}
+  const detachedProof = await options.getOrSignInvoiceProof(Object.freeze(intent))
+  const proof = await gateway.submitInvoiceIssuanceProof(receiptBinding, detachedProof)
+  return {delivery, proof}
 }
 
 function exactOriginal(input: Uint8Array | undefined, contentId: string, maximumBytes: number) {

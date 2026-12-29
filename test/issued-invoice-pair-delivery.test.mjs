@@ -1,4 +1,4 @@
-// Flow contract: trusted issued PDF and UBL are delivered to the exact destination as two DIDComm attachments. A partial delivery is retryable with identical message IDs, and changed source bytes fail before any delivery.
+// Flow contract: trusted issued PDF and UBL are delivered to the exact destination as two DIDComm attachments. A partial delivery is retryable with identical message IDs, changed source bytes fail before any delivery, and a retained seller proof is submitted only after both receipts and a matching Gateway review.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -54,4 +54,78 @@ test('refuses the entire pair when one original changes or routing is invalid', 
     serviceReference: 'https://gateway.example/v1/elsewhere',
   }}), /approved.*endpoint/i)
   assert.equal(messages.length, 0)
+})
+
+function signedPairFixture() {
+  const {messages, options} = fixture()
+  const payload = Buffer.from('canonical invoice manifest')
+  const manifestVersion = contentId(payload)
+  const requestId = 'request:' + 'a'.repeat(64)
+  const review = {requestId, manifestVersion, issuerReference: 'urn:org:supplier',
+    invoiceReference: binding.invoiceReference, keyId: 'enrolled-key', payload,
+    originals: [
+      {role: 'invoice-pdf', mediaType: 'application/pdf', contentId: binding.pdfContentId, original: pdf},
+      {role: 'invoice-ubl', mediaType: 'application/xml', contentId: binding.ublContentId, original: ubl},
+    ],
+  }
+  const submitted = []
+  let issuedProof
+  let signCount = 0
+  const signed = {...options, issuerReference: review.issuerReference, decodeManifest: () => ({}),
+    gateway: {
+      async requestInvoiceIssuance(invoiceReference) {
+        assert.ok(messages.length >= 4)
+        assert.equal(messages.length % 2, 0)
+        return {requestId, invoiceReference, manifestVersion, expiresAt: 9999999999999}
+      },
+      async prepareInvoiceIssuance(id, decode) {
+        assert.equal(id, requestId)
+        assert.equal(decode, signed.decodeManifest)
+        return review
+      },
+      async submitInvoiceIssuanceProof(intent, proof) {
+        assert.deepEqual(intent, {requestId, manifestVersion})
+        submitted.push(proof)
+        if (submitted.length === 1) throw new Error('proof receipt lost')
+        return {status: 'registered', manifestVersion}
+      },
+    },
+    async getOrSignInvoiceProof(intent) {
+      assert.deepEqual(intent, {requestId, manifestVersion, issuerReference: review.issuerReference,
+        invoiceReference: binding.invoiceReference, keyId: review.keyId, payload})
+      if (!issuedProof) {
+        signCount += 1
+        issuedProof = 'signed..retained'
+      }
+      return issuedProof
+    },
+  }
+  return {signed, review, submitted, getSignCount: () => signCount}
+}
+
+test('registers the seller proof after successful pair delivery and recovers from a lost proof receipt', async () => {
+  const {signed, submitted, getSignCount} = signedPairFixture()
+  await assert.rejects(sdk.deliverSignedInvoicePair(signed), /HTTP 503/)
+  assert.equal(getSignCount(), 0)
+  await assert.rejects(sdk.deliverSignedInvoicePair(signed), /proof receipt lost/)
+  const result = await sdk.deliverSignedInvoicePair(signed)
+  assert.equal(result.proof.status, 'registered')
+  assert.notEqual(result.delivery.pdf.deliveryReference, result.delivery.ubl.deliveryReference)
+  assert.deepEqual(submitted, ['signed..retained', 'signed..retained'])
+  assert.equal(getSignCount(), 1)
+})
+
+test('refuses to sign an inconsistent issuer or exact original binding', async () => {
+  for (const change of [
+    review => {review.issuerReference = 'urn:org:other'},
+    review => {review.originals[1].contentId = contentId(Buffer.from('different XML'))},
+    review => {review.manifestVersion = contentId(Buffer.from('different manifest'))},
+  ]) {
+    const {signed, review, submitted, getSignCount} = signedPairFixture()
+    await assert.rejects(sdk.deliverSignedInvoicePair(signed), /HTTP 503/)
+    change(review)
+    await assert.rejects(sdk.deliverSignedInvoicePair(signed), /approved invoice review/i)
+    assert.equal(getSignCount(), 0)
+    assert.deepEqual(submitted, [])
+  }
 })

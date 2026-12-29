@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Register an organization proof after both addressed invoice originals arrive. Bind the signing intent to the seller and delivered versions, and reuse the retained proof after a lost receipt.
+
 - Deliver the exact issued PDF and UBL from a trusted source to an addressed invoice index using the existing DIDComm transport and retry-safe receipt identities.
 
 ## 0.6.0 - 2026-12-28
