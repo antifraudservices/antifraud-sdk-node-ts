@@ -2,7 +2,7 @@ import {invoiceSettlementReceiptReference, parseInvoiceSettlement, type InvoiceS
 export type {InvoiceSettlement, InvoiceSettlementSelection} from './invoice-settlement-response.js'
 import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
-import {correlateInvoiceVerificationReply, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage,
+import {correlateInvoiceVerificationReply, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage,
   maximumInvoiceCommunicationEnvelopeBytes, requireEncryptedInvoiceCommunication,
   readInvoiceOriginalChunk, invoiceCommunicationChunkSize, type InvoiceCommunicationRepresentation,
   type RegisteredInvoiceCommunication} from './invoice-verification-communication.js'
@@ -721,6 +721,19 @@ export class AntifraudGatewayClient {
   }
 
   async listDocumentDisclosures(): Promise<readonly DocumentDisclosure[]> {
+    if (this.#invoiceCommunication) {
+      const entries: DocumentDisclosure[] = []
+      const seen = new Set<string>()
+      let cursor: string | undefined
+      do {
+        const page = await this.listDocumentDisclosurePage(cursor)
+        entries.push(...page.items)
+        cursor = page.nextCursor
+        if (cursor && seen.has(cursor)) throw new Error('The Gateway repeated an accounting disclosure cursor.')
+        if (cursor) seen.add(cursor)
+      } while (cursor)
+      return entries
+    }
     const response = await this.#requestProtectedDocument(disclosurePath, 'GET')
     const payload: unknown = await response.json()
     if (!payload || typeof payload !== 'object' || !('items' in payload) || !Array.isArray(payload.items)) {
@@ -734,10 +747,18 @@ export class AntifraudGatewayClient {
   }>> {
     const cursorShape = /^[0-9a-f]{64}\.[0-9a-f]{64}$/u
     if (cursor !== undefined && !cursorShape.test(cursor)) throw new TypeError('Invalid document disclosure cursor.')
-    const query = new URLSearchParams({page: '1'})
-    if (cursor !== undefined) query.set('cursor', cursor)
-    const response = await this.#requestProtectedDocument(disclosurePath, 'GET', undefined, 'document disclosure', query)
-    const {items, nextCursor} = await readProtectedDocumentJson(response, 32 * 1024)
+    let page: Record<string, unknown>
+    if (this.#invoiceCommunication) {
+      const prepared = await this.#prepareInvoiceCommunication(invoiceDisclosureDiscoveryMessage(cursor))
+      await prepared.submit()
+      page = (await prepared.readReply()).receipt
+    } else {
+      const query = new URLSearchParams({page: '1'})
+      if (cursor !== undefined) query.set('cursor', cursor)
+      const response = await this.#requestProtectedDocument(disclosurePath, 'GET', undefined, 'document disclosure', query)
+      page = await readProtectedDocumentJson(response, 32 * 1024)
+    }
+    const {items, nextCursor} = page
     if (!Array.isArray(items) || items.length > 25
       || (nextCursor !== undefined && (typeof nextCursor !== 'string' || !cursorShape.test(nextCursor)))) {
       throw new Error('Invalid Gateway document disclosure page.')
@@ -745,12 +766,16 @@ export class AntifraudGatewayClient {
     return {items: items.map(parseDocumentDisclosure), ...(nextCursor ? {nextCursor} : {})}
   }
 
-  async readDisclosedArtifact(entry: Pick<DocumentDisclosure, 'id' | 'artifactId'>, maximumBytes?: number): Promise<OriginalArtifact> {
+  async readDisclosedArtifact(entry: Pick<DocumentDisclosure, 'id' | 'artifactId'>, maximumBytes?: number,
+    invoice?: Pick<DisclosedInvoiceOriginalSelection, 'manifestVersion' | 'representation'>): Promise<OriginalArtifact> {
     const {id, artifactId} = entry
     requireDisclosureIdentifier(id)
     assertSha3_384EvidenceContentId(artifactId)
     if (maximumBytes !== undefined && (!Number.isSafeInteger(maximumBytes) || maximumBytes <= 0)) {
       throw new TypeError('Expected a positive byte limit for the disclosed original.')
+    }
+    if (this.#invoiceCommunication && invoice) {
+      return this.#readDisclosedInvoiceByCommunication(entry, invoice.manifestVersion, invoice.representation, undefined, maximumBytes)
     }
     const response = await this.#requestProtectedDocument(`${disclosurePath}/${id}/file`, 'GET')
     return readVerifiedArtifact(response, artifactId, maximumBytes)
@@ -763,6 +788,9 @@ export class AntifraudGatewayClient {
     assertSha3_384EvidenceContentId(manifestVersion)
     if (representation !== 'invoice-pdf' && representation !== 'invoice-ubl') {
       throw new TypeError('A signed invoice representation is required.')
+    }
+    if (this.#invoiceCommunication) {
+      return this.#readDisclosedInvoiceByCommunication(grant, manifestVersion, representation)
     }
     const verify = async () => {
       const proof = await this.checkDisclosedInvoiceProof(grant, true)
@@ -780,10 +808,16 @@ export class AntifraudGatewayClient {
   }
 
   /** Read separate checkout evidence under the same installation's two live invoice grants. */
-  async readDisclosedCheckoutReceipt(pdfGrant: string, ublGrant: string): Promise<OriginalArtifact> {
+  async readDisclosedCheckoutReceipt(pdfGrant: string, ublGrant: string,
+    expected?: Readonly<{pdfArtifactId: string; manifestVersion: string}>): Promise<OriginalArtifact> {
     requireDisclosureIdentifier(pdfGrant)
     requireDisclosureIdentifier(ublGrant)
     if (pdfGrant === ublGrant) throw new TypeError('The invoice originals require distinct disclosure identifiers.')
+    if (this.#invoiceCommunication) {
+      if (!expected) throw new TypeError('The encrypted checkout receipt requires the exact signed invoice.')
+      return this.#readDisclosedInvoiceByCommunication({id: pdfGrant, artifactId: expected.pdfArtifactId},
+        expected.manifestVersion, 'checkout-receipt', ublGrant)
+    }
     const response = await this.#requestProtectedDocument(`${disclosurePath}/${pdfGrant}/checkout-receipt`,
       'GET', undefined, 'document disclosure', new URLSearchParams({ubl: ublGrant}))
     const artifactId = response.headers.get('x-antifraud-content-id')
@@ -794,13 +828,42 @@ export class AntifraudGatewayClient {
     return readVerifiedArtifact(response, artifactId, checkoutReceiptLimit)
   }
 
+  /** Prepare an installation-scoped proof read without fetching an original. */
+  async prepareDisclosedInvoiceVerification(entry: Pick<DocumentDisclosure, 'id' | 'artifactId'>, manifestVersion?: string) {
+    requireDisclosureIdentifier(entry.id)
+    assertSha3_384EvidenceContentId(entry.artifactId)
+    if (manifestVersion !== undefined) assertSha3_384EvidenceContentId(manifestVersion)
+    return this.#prepareInvoiceCommunication(invoiceDisclosureMessage(entry.artifactId, entry.id, manifestVersion))
+  }
+
   async checkDisclosedInvoiceProof(entry: Pick<DocumentDisclosure, 'id' | 'artifactId'>, includeRepresentation = false): Promise<DisclosedInvoiceProofReceipt> {
     const {id, artifactId} = entry
     requireDisclosureIdentifier(id)
     assertSha3_384EvidenceContentId(artifactId)
-    const query = includeRepresentation ? new URLSearchParams({representation: '1'}) : undefined
-    const response = await this.#requestProtectedDocument(`${disclosurePath}/${id}/verification`, 'GET', undefined, 'document disclosure', query)
-    const receipt = await response.json() as Partial<{artifactId: string; status: string; manifestVersion: string; acceptedFulfillmentOriginals: number; representation: string}> | null
+    let receipt: unknown
+    if (this.#invoiceCommunication) {
+      const prepared = await this.prepareDisclosedInvoiceVerification(entry)
+      try {
+        await prepared.submit()
+        const reply = (await prepared.readReply()).receipt
+        const {artifactId: returnedId, manifestVersion, status, representation, acceptedFulfillmentOriginals} = reply
+        receipt = {artifactId: returnedId, manifestVersion, status, ...(includeRepresentation ? {representation} : {}),
+          ...(acceptedFulfillmentOriginals === undefined ? {} : {acceptedFulfillmentOriginals})}
+      } catch (error) {
+        if (error instanceof GatewayProtectedRequestError && error.status === 404) return {status: 'unavailable', artifactId}
+        throw error
+      }
+    } else {
+      const query = includeRepresentation ? new URLSearchParams({representation: '1'}) : undefined
+      const response = await this.#requestProtectedDocument(`${disclosurePath}/${id}/verification`, 'GET', undefined, 'document disclosure', query)
+      receipt = await response.json()
+    }
+    return this.#parseDisclosedInvoiceProof(receipt, artifactId, includeRepresentation)
+  }
+
+  #parseDisclosedInvoiceProof(value: unknown, artifactId: string, includeRepresentation: boolean): DisclosedInvoiceProofReceipt {
+    const receipt = value as Partial<{artifactId: string; status: string; manifestVersion: string;
+      acceptedFulfillmentOriginals: number; representation: string}> | null
     if (receipt?.artifactId === artifactId) {
       const {status, manifestVersion, acceptedFulfillmentOriginals, representation} = receipt
       const fields = Object.keys(receipt)
@@ -1167,22 +1230,53 @@ export class AntifraudGatewayClient {
   async #readIndexedInvoiceByCommunication(selection: Omit<IndexedInvoiceOriginalSelection, 'representation'>,
     representation: InvoiceCommunicationRepresentation): Promise<OriginalArtifact> {
     const {artifactId, issuerReference, invoiceReference, manifestVersion} = selection
+    return this.#readInvoiceCommunicationOriginal(representation,
+      chunk => invoiceVerificationMessage(artifactId, manifestVersion, chunk),
+      receipt => {
+        const proof = this.#parseIndexedInvoiceRepresentations(receipt, artifactId, manifestVersion)
+        if (proof.issuerReference !== issuerReference || proof.invoiceReference !== invoiceReference) return
+        if (representation === 'checkout-receipt') return proof.checkoutReceiptArtifactId
+        const selected = representation === 'invoice-pdf' ? proof.pdfArtifactId : proof.ublArtifactId
+        return selected === artifactId ? selected : undefined
+      })
+  }
+
+  async #readDisclosedInvoiceByCommunication(grant: Pick<DocumentDisclosure, 'id' | 'artifactId'>, manifestVersion: string,
+    representation: InvoiceCommunicationRepresentation, ublGrantId?: string, maximumBytes?: number): Promise<OriginalArtifact> {
+    requireDisclosureIdentifier(grant.id)
+    assertSha3_384EvidenceContentId(grant.artifactId)
+    assertSha3_384EvidenceContentId(manifestVersion)
+    return this.#readInvoiceCommunicationOriginal(representation,
+      chunk => invoiceDisclosureMessage(grant.artifactId, grant.id, manifestVersion, {...chunk, ...(ublGrantId ? {ublGrantId} : {})}),
+      receipt => {
+        const expectedRole = representation === 'checkout-receipt' ? 'invoice-pdf' : representation
+        if (receipt.status !== 'verified' || receipt.manifestVersion !== manifestVersion
+          || receipt.artifactId !== grant.artifactId || receipt.representation !== expectedRole) return
+        if (representation !== 'checkout-receipt') return grant.artifactId
+        const checkoutId = receipt.checkoutReceiptArtifactId
+        if (typeof checkoutId !== 'string' || checkoutId === grant.artifactId) return
+        assertSha3_384EvidenceContentId(checkoutId)
+        return checkoutId
+      }, maximumBytes)
+  }
+
+  async #readInvoiceCommunicationOriginal(representation: InvoiceCommunicationRepresentation,
+    message: (chunk: {representation: InvoiceCommunicationRepresentation; offset: number}) => ReturnType<typeof invoiceVerificationMessage>,
+    originalFromProof: (receipt: Record<string, unknown>) => string | undefined, maximumBytes?: number): Promise<OriginalArtifact> {
     const receipt = representation === 'checkout-receipt'
     const mediaType = receipt ? 'application/json' : invoiceOriginalMediaType[representation]
-    const limit = receipt ? checkoutReceiptLimit : invoiceOriginalLimit
+    const defaultLimit = receipt ? checkoutReceiptLimit : invoiceOriginalLimit
+    const limit = Math.min(defaultLimit, maximumBytes ?? defaultLimit)
     const fileName = receipt ? 'checkout-receipt.json' : representation === 'invoice-pdf' ? 'invoice.pdf' : 'invoice.xml'
     let original: Uint8Array | undefined
     let originalId: string | undefined
     for (let offset = 0; offset < (original?.byteLength ?? 1); offset += invoiceCommunicationChunkSize) {
-      const prepared = await this.#prepareInvoiceCommunication(invoiceVerificationMessage(artifactId, manifestVersion, {representation, offset}))
+      const prepared = await this.#prepareInvoiceCommunication(message({representation, offset}))
       await prepared.submit()
       const result = await prepared.readReply()
-      const proof = this.#parseIndexedInvoiceRepresentations(result.receipt, artifactId, manifestVersion)
-      const selected = receipt ? proof.checkoutReceiptArtifactId
-        : representation === 'invoice-pdf' ? proof.pdfArtifactId : proof.ublArtifactId
-      if (proof.issuerReference !== issuerReference || proof.invoiceReference !== invoiceReference
-        || !selected || (!receipt && selected !== artifactId) || (originalId !== undefined && originalId !== selected)) {
-        throw new Error('The expected indexed invoice original is unavailable.')
+      const selected = originalFromProof(result.receipt)
+      if (!selected || (originalId !== undefined && originalId !== selected)) {
+        throw new Error('The expected verified invoice original is unavailable.')
       }
       originalId = selected
       const part = readInvoiceOriginalChunk(result.reply, {communicationId: result.communicationId,

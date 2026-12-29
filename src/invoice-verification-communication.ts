@@ -10,6 +10,24 @@ export type InvoiceCommunicationRepresentation = 'invoice-pdf' | 'invoice-ubl' |
 type ChunkSelection = Readonly<{representation: InvoiceCommunicationRepresentation; offset: number}>
 
 export function invoiceVerificationMessage(artifactId: string, manifestVersion: string, chunk?: ChunkSelection) {
+  return invoiceMessage(artifactId, {manifestVersion, ...chunk,
+    request: {method: 'GET', operation: chunk ? 'read-invoice-chunk' : 'verify-invoice'}})
+}
+
+export function invoiceDisclosureMessage(artifactId: string, grantId: string, manifestVersion?: string,
+  chunk?: ChunkSelection & {ublGrantId?: string}) {
+  return invoiceMessage(artifactId, {grantId, ...(manifestVersion ? {manifestVersion} : {}), ...chunk,
+    request: {method: 'GET', operation: chunk ? 'read-disclosed-invoice-chunk' : 'verify-disclosed-invoice'}})
+}
+
+export function invoiceDisclosureDiscoveryMessage(cursor?: string) {
+  return invoiceMessage('invoice-disclosure-index', {...(cursor !== undefined ? {cursor} : {}),
+    request: {method: 'GET', operation: 'discover-disclosed-invoices'}})
+}
+
+function invoiceMessage(artifactId: string, meta: Readonly<{request: Readonly<{method: 'GET'; operation: string}>;
+  manifestVersion?: string; grantId?: string; ublGrantId?: string; representation?: InvoiceCommunicationRepresentation;
+  offset?: number; cursor?: string}>) {
   const id = randomUUID()
   const communicationId = randomUUID()
   const attachmentId = randomUUID()
@@ -20,7 +38,7 @@ export function invoiceVerificationMessage(artifactId: string, manifestVersion: 
       operationDocument: {data: {type: 'Attachment', id: attachmentId}},
     }}]},
     attachments: [{id: attachmentId, media_type: 'application/vnd.api+json', data: {json: {data: [{
-      type: 'DigitalDocument', id: artifactId, meta: {manifestVersion, ...chunk, request: {method: 'GET', operation: chunk ? 'read-invoice-chunk' : 'verify-invoice'}},
+      type: 'DigitalDocument', id: artifactId, meta,
     }]}}}],
   } as const
 }

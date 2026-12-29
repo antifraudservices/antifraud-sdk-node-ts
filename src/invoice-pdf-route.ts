@@ -58,9 +58,9 @@ export function createVerifiedInvoicePdfRoute(config: Configuration) {
       const selected = structuredClone(await config.resolveSelection(cookie, reference, version))
       if (!selected?.gatewayAccessToken || selected.invoiceReference !== reference ||
         (version !== undefined && selected.manifestVersion !== version)) return unavailable()
-      const invoiceCommunication = selected.kind === 'indexed' && config.resolveInvoiceCommunication
+      const invoiceCommunication = config.resolveInvoiceCommunication
         ? await config.resolveInvoiceCommunication(cookie, selected) : undefined
-      if (selected.kind === 'indexed' && config.resolveInvoiceCommunication && !invoiceCommunication) return unavailable()
+      if (config.resolveInvoiceCommunication && !invoiceCommunication) return unavailable()
       const client = new AntifraudGatewayClient({
         baseUrl: gateway.origin, bearerCredential: async () => selected.gatewayAccessToken,
         ...(invoiceCommunication ? {invoiceCommunication} : {}),
