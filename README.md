@@ -257,6 +257,10 @@ The host resolves the portal session and selected subject, then returns an
 Gateway token. Resolve the same binding again before sending the private
 attachment. This preserves the independent authority of the portal session
 and the Antifraud index or disclosure throughout the download.
+For a link from the FHIR projection, also include `version` with the exact
+signed manifest content identifier. The host receives that pin on both
+authorization checks and the route requires the selected version to match.
+An old link can open only the original version under current authorization.
 
 `deliverSignedInvoicePair` combines exact PDF and UBL delivery with the seller's
 authorized Gateway issuance workflow. Configure the same approved invoice and

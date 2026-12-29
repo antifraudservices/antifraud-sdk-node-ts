@@ -1,6 +1,7 @@
 // Flow contract: 1. The same-origin portal resolves the signed-in holder or assigned professional's exact invoice selection.
 // 2. The Gateway proves the original before and after returning bytes, then the portal rechecks its own current selection.
 // 3. Return the original PDF as a private attachment. A foreign tenant, revoked grant, changed selection or invalid request receives no bytes.
+// 4. A FHIR attachment URL pins the signed manifest. Reject an invalid or superseded version before requesting any PDF bytes.
 import assert from 'node:assert/strict'
 import {createHash, randomUUID} from 'node:crypto'
 import test from 'node:test'
@@ -32,11 +33,13 @@ for (const selection of [indexed, disclosed]) {
     let mode = 'valid'
     let current = selection
     const calls = []
+    const pins = []
     const route = sdk.createVerifiedInvoicePdfRoute({
       portalOrigin: origin, gatewayEndpoint: endpoint,
-      async resolveSelection(cookie, reference) {
+      async resolveSelection(cookie, reference, version) {
         assert.equal(cookie, 'session=one')
         assert.equal(reference, invoiceReference)
+        pins.push(version)
         return current
       },
       async fetch(url, init) {
@@ -68,11 +71,24 @@ for (const selection of [indexed, disclosed]) {
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes)
     const path = selection.kind === 'indexed' ? '/v1/document-index/invoices/' + artifactId : '/v1/document-disclosures/' + grant.id
     assert.deepEqual(calls, [path + '/verification', path + '/file', path + '/verification'])
+    assert.deepEqual(pins, [undefined, undefined])
+
+    const pinnedQuery = '?invoice=' + encodeURIComponent(invoiceReference) + '&version='
+    const pinned = await route(request({query: pinnedQuery + manifestVersion}))
+    assert.equal(pinned.status, 200)
+    assert.deepEqual(Buffer.from(await pinned.arrayBuffer()), bytes)
+    assert.deepEqual(pins.slice(2), [manifestVersion, manifestVersion])
+    const callsAfterPinned = calls.length
+    assert.equal((await route(request({query: pinnedQuery + hash('old version')}))).status, 404)
+    for (const suffix of ['', 'invalid', manifestVersion + '&version=' + manifestVersion, manifestVersion + '&tenant=other']) {
+      assert.equal((await route(request({query: pinnedQuery + suffix}))).status, 400)
+    }
+    assert.equal(calls.length, callsAfterPinned)
 
     for (const denied of ['foreign', 'withdraw-during-file', 'change-portal-selection']) {
       mode = denied
       current = selection
-      const response = await route(request())
+      const response = await route(request({query: pinnedQuery + manifestVersion}))
       assert.equal(response.status, 404)
       assert.doesNotMatch(await response.text(), /%PDF|Bearer|signed manifest/)
     }
