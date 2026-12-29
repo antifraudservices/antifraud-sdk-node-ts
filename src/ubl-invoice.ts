@@ -30,6 +30,7 @@ const aggregate = 'urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateC
 const unsupportedAmounts = new Set(['AllowanceCharge', 'WithholdingTaxTotal', 'PrepaidPayment', 'PricingExchangeRate', 'TaxExchangeRate', 'PaymentExchangeRate', 'PaymentAlternativeExchangeRate'])
 const unsupportedBasicAmounts = new Set(['BaseQuantity', 'PrepaidAmount', 'PayableRoundingAmount', 'AllowanceTotalAmount', 'ChargeTotalAmount', 'RoundingAmount', 'TransactionCurrencyTaxAmount'])
 const inputLimit = 512 * 1024
+const draftCurrencies = new Set(['CAD', 'USD', 'EUR'])
 
 type InvoiceElement = {
   tag: XmlTag
@@ -66,11 +67,11 @@ export type UblInvoiceDraft = UblServiceDates & Readonly<{
   }>)[]
 }>
 
-/** Extracts a bounded UBL Invoice 2 projection for CAD and USD drafts, including reconciled additive header taxes. This is neither schema validation nor issuer authentication. */
+/** Extracts a bounded UBL Invoice 2 projection for CAD, USD and EUR drafts, including reconciled additive header taxes. This is neither schema validation nor issuer authentication. */
 export function readUblInvoiceForDraft(original: Uint8Array): UblInvoiceDraft {
   const root = parseInvoice(original)
   const currency = requiredText(root, basic, 'DocumentCurrencyCode')
-  if (currency !== 'CAD' && currency !== 'USD') throw new Error('Unsupported UBL draft currency.')
+  if (!draftCurrencies.has(currency)) throw new Error('Unsupported UBL draft currency.')
   const party = required(required(root, aggregate, 'AccountingSupplierParty'), aggregate, 'Party')
   const supplier = required(required(party, aggregate, 'PartyIdentification'), basic, 'ID')
   const totals = required(root, aggregate, 'LegalMonetaryTotal')

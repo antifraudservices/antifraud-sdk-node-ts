@@ -1,4 +1,4 @@
-// Flow contract: derive the exact supported accounting fields from the retained UBL Invoice original. Reject ambiguous namespaces, conflicting values, unsafe XML and unhandled commercial adjustments before creating an ERP draft. Reconcile exact declared header taxes and preserve their scheme, category and amount for the approved accounting installation. Preserve declared billing periods and actual delivery dates at their own scope without inferring issuance or due dates.
+// Flow contract: derive the exact supported accounting fields from the retained UBL Invoice original. Reject ambiguous namespaces, conflicting values, unsafe XML and unhandled commercial adjustments before creating an ERP draft. A zero-EUR checkout remains a zero-payable draft without currency conversion. Reconcile exact declared header taxes and preserve their scheme, category and amount for the approved accounting installation. Preserve declared billing periods and actual delivery dates at their own scope without inferring issuance or due dates.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {readUblInvoiceForDraft} from '../dist/index.js'
@@ -26,6 +26,18 @@ test('reads the UBL namespace paths and preserves decimals and fulfillment refer
     despatchReferences: ['DN-8'], receiptReferences: ['ACCEPT-8'],
     lines: [{lineId: '1', itemId: 'ITEM-A', quantity: '2', unit: 'C62', unitPrice: '60.00', lineAmount: '120.00'}],
   })
+})
+
+test('accepts a zero-EUR invoice for the authorized sandbox licence offer', () => {
+  const zero = invoice.replaceAll('CAD', 'EUR').replaceAll('120.00', '0.00').replace('60.00', '0.00')
+  const draft = readUblInvoiceForDraft(Buffer.from(zero))
+  assert.equal(draft.currency, 'EUR')
+  assert.equal(draft.payableAmount, '0.00')
+  assert.equal(draft.lines[0].quantity, '2')
+  assert.equal(draft.lines[0].unitPrice, '0.00')
+  assert.equal(draft.lines[0].lineAmount, '0.00')
+  assert.throws(() => readUblInvoiceForDraft(Buffer.from(zero.replace('currencyID="EUR"', 'currencyID="CAD"'))), /inconsistent currencies/u)
+  assert.throws(() => readUblInvoiceForDraft(Buffer.from(zero.replaceAll('EUR', 'GBP'))), /Unsupported UBL draft currency/u)
 })
 
 const datedInvoice = invoice

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Accept EUR in the verified UBL draft projection, including the zero-payable sandbox licence invoice. Require consistent currency and exact line and payable amounts.
+
 ## 0.9.0 - 2026-12-29
 
 - Serve registered, version-pinned invoice proof and original downloads through the shared portal handler.
