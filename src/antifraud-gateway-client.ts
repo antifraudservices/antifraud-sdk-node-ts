@@ -373,6 +373,7 @@ export type DisclosedInvoiceOriginalSelection = Readonly<{
 
 const invoiceOriginalMediaType = {'invoice-pdf': 'application/pdf', 'invoice-ubl': 'application/xml'} as const
 const invoiceOriginalLimit = 2 * 1024 * 1024
+const checkoutReceiptLimit = 4096
 
 const disclosurePath = '/v1/document-disclosures'
 const disclosureIdentifier = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
@@ -773,7 +774,7 @@ export class AntifraudGatewayClient {
       await response.body?.cancel().catch(() => undefined)
       throw new Error('The Gateway checkout receipt requires a JSON attachment and content identifier.')
     }
-    return readVerifiedArtifact(response, artifactId, 4096)
+    return readVerifiedArtifact(response, artifactId, checkoutReceiptLimit)
   }
 
   async checkDisclosedInvoiceProof(entry: Pick<DocumentDisclosure, 'id' | 'artifactId'>, includeRepresentation = false): Promise<DisclosedInvoiceProofReceipt> {
@@ -1067,13 +1068,14 @@ export class AntifraudGatewayClient {
   /** Resolve the signed invoice's two exact originals under the current index credential. */
   async readVerifiedIndexedInvoiceRepresentations(artifactId: string): Promise<Readonly<{
     invoiceReference: string; issuerReference: string; manifestVersion: string; pdfArtifactId: string; ublArtifactId: string
+    checkoutReceiptArtifactId?: string
   }>> {
     assertSha3_384EvidenceContentId(artifactId)
     const path = '/v1/document-index/invoices/' + artifactId + '/verification'
     const response = await this.#requestProtectedDocument(path, 'GET', undefined, 'document disclosure',
       new URLSearchParams({originals: '1'}))
     const proof = await readProtectedDocumentJson(response, 4096)
-    const {invoiceReference, issuerReference, manifestVersion, invoiceOriginals} = proof
+    const {invoiceReference, issuerReference, manifestVersion, invoiceOriginals, checkoutReceiptArtifactId} = proof
     if (proof.status !== 'verified' || proof.artifactId !== artifactId || !isDisclosureReference(invoiceReference)
       || !isDisclosureReference(issuerReference) || typeof manifestVersion !== 'string'
       || !invoiceOriginals || typeof invoiceOriginals !== 'object' || Array.isArray(invoiceOriginals)) {
@@ -1085,7 +1087,39 @@ export class AntifraudGatewayClient {
       throw new Error('The expected verified invoice representations are unavailable.')
     }
     for (const id of [manifestVersion, pdfArtifactId, ublArtifactId]) assertSha3_384EvidenceContentId(id)
-    return {invoiceReference, issuerReference, manifestVersion, pdfArtifactId, ublArtifactId}
+    if (checkoutReceiptArtifactId !== undefined) {
+      if (typeof checkoutReceiptArtifactId !== 'string' || checkoutReceiptArtifactId === pdfArtifactId
+        || checkoutReceiptArtifactId === ublArtifactId) throw new Error('Invalid Gateway checkout receipt identifier.')
+      assertSha3_384EvidenceContentId(checkoutReceiptArtifactId)
+    }
+    return {invoiceReference, issuerReference, manifestVersion, pdfArtifactId, ublArtifactId,
+      ...(checkoutReceiptArtifactId ? {checkoutReceiptArtifactId} : {})}
+  }
+
+  /** Read the buyer's checkout evidence only while the exact signed pair and receipt remain bound. */
+  async readVerifiedIndexedInvoiceCheckoutReceipt(selection: Omit<IndexedInvoiceOriginalSelection, 'representation'>): Promise<OriginalArtifact> {
+    const {artifactId, issuerReference, invoiceReference, manifestVersion} = selection
+    assertSha3_384EvidenceContentId(manifestVersion)
+    if (!isDisclosureReference(issuerReference) || !isDisclosureReference(invoiceReference)) {
+      throw new TypeError('An exact indexed invoice selection is required.')
+    }
+    const verify = async () => {
+      const proof = await this.readVerifiedIndexedInvoiceRepresentations(artifactId)
+      if (!proof.checkoutReceiptArtifactId || proof.invoiceReference !== invoiceReference
+        || proof.issuerReference !== issuerReference || proof.manifestVersion !== manifestVersion) {
+        throw new Error('The expected indexed checkout receipt is unavailable.')
+      }
+      return proof.checkoutReceiptArtifactId
+    }
+    const receiptId = await verify()
+    const response = await this.#requestProtectedDocument('/v1/confidential-artifacts/' + receiptId, 'GET')
+    if (response.headers.get('content-type') !== 'application/json') {
+      await response.body?.cancel().catch(() => undefined)
+      throw new Error('The indexed checkout receipt has an unexpected media type.')
+    }
+    const receipt = await readVerifiedArtifact(response, receiptId, checkoutReceiptLimit)
+    if (await verify() !== receiptId) throw new Error('The expected indexed checkout receipt is unavailable.')
+    return receipt
   }
 
   /** Read an original through the current authority of the authenticated index account. */
