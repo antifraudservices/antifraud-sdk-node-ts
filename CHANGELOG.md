@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.0 - 2026-12-29
+
 - Prepare registered settlement receipt recording and verify the correlated durable acknowledgment through encrypted Communications.
 
 ## 0.10.0 - 2026-12-29
