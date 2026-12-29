@@ -1,7 +1,10 @@
 // Flow contract: derive the exact supported accounting fields from the retained UBL Invoice original. Reject ambiguous namespaces, conflicting values, unsafe XML and unhandled commercial adjustments before creating an ERP draft. A zero-EUR checkout remains a zero-payable draft without currency conversion. Reconcile exact declared header taxes and preserve their scheme, category and amount for the approved accounting installation. Preserve declared billing periods and actual delivery dates at their own scope without inferring issuance or due dates.
+// A QuickBooks review maps only the approved source organization, vendor, account and items. Keep the exact original invoice reference and version outside the provider's transaction number.
 import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
 import test from 'node:test'
-import {readUblInvoiceForDraft} from '../dist/index.js'
+import {buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
+import {prepareQuickBooksBillReview, readUblInvoiceForDraft} from '../dist/index.js'
 
 const invoice = `<?xml version="1.0" encoding="UTF-8"?>
 <Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
@@ -18,6 +21,28 @@ const invoice = `<?xml version="1.0" encoding="UTF-8"?>
  <y:Item><y:SellersItemIdentification><x:ID>ITEM-A</x:ID></y:SellersItemIdentification></y:Item>
  <y:Price><x:PriceAmount currencyID="CAD">60.00</x:PriceAmount></y:Price></y:InvoiceLine>
 </Invoice>`
+
+test('prepares a QuickBooks bill for review with exact source scope and approved accounting values', () => {
+  const sourceOrganizationReference = 'org:buyer'
+  const manifestVersion = buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').update(invoice).digest())
+  const source = {sourceOrganizationReference, manifestVersion, invoice: readUblInvoiceForDraft(Buffer.from(invoice))}
+  const profile = {sourceOrganizationReference, companyId: '42', currency: 'CAD', payableAccountId: '12',
+    supplier: {id: 'SUP-7', scheme: 'test', vendorId: '23', items: [{id: 'ITEM-A', unit: 'C62', itemId: '31'}]}}
+  assert.deepEqual(prepareQuickBooksBillReview(source, profile), {
+    companyId: '42', sourceOrganizationReference, invoiceReference: 'FARM-42', manifestVersion, expectedTotalMinor: '12000',
+    bill: {VendorRef: {value: '23'}, APAccountRef: {value: '12'}, CurrencyRef: {value: 'CAD'},
+      TxnDate: '2026-12-24', DueDate: '2027-01-24',
+      Line: [{Amount: 120, DetailType: 'ItemBasedExpenseLineDetail',
+        ItemBasedExpenseLineDetail: {ItemRef: {value: '31'}, Qty: 2, UnitPrice: 60}}]},
+  })
+  assert.throws(() => prepareQuickBooksBillReview({...source, sourceOrganizationReference: 'org:other'}, profile), /organization/u)
+  assert.throws(() => prepareQuickBooksBillReview(source, {...profile, currency: 'USD'}), /currency/u)
+  assert.throws(() => prepareQuickBooksBillReview(source, {...profile, supplier: {...profile.supplier, scheme: 'other'}}), /vendor/u)
+  assert.throws(() => prepareQuickBooksBillReview(source, {...profile, supplier: {...profile.supplier, items: []}}), /item/u)
+  assert.throws(() => prepareQuickBooksBillReview({...source, invoice: {...source.invoice,
+    taxes: [{schemeId: 'GST', categoryId: 'S', amount: '6.00'}]}}, profile), /tax/u)
+  assert.throws(() => prepareQuickBooksBillReview({...source, invoice: {...source.invoice, payableAmount: '120.01'}}, profile), /total/u)
+})
 
 test('reads the UBL namespace paths and preserves decimals and fulfillment references', () => {
   assert.deepEqual(readUblInvoiceForDraft(Buffer.from(invoice)), {
