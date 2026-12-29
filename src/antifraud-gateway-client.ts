@@ -1,3 +1,5 @@
+import {invoiceSettlementReceiptReference, parseInvoiceSettlement, type InvoiceSettlementSelection} from './invoice-settlement-response.js'
+export type {InvoiceSettlement, InvoiceSettlementSelection} from './invoice-settlement-response.js'
 import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
 import type {CredentialPresentationSubmission, CredentialPresentationVerificationResult, GaiaXComplianceSubmission} from 'antifraud-data-utils-ts/verification-contracts'
@@ -46,7 +48,7 @@ export type ServiceBookingDecisionReceipt = Readonly<{
 }>
 
 export class GatewayProtectedRequestError extends Error {
-  constructor(operation: 'verification' | 'booking decision' | 'document disclosure' | 'linked document registration' | 'agreement approval' | 'education booklet' | 'document sections' | 'document section upload' | 'fulfillment acceptance' | 'invoice issuance', readonly status: number) {
+  constructor(operation: 'verification' | 'booking decision' | 'document disclosure' | 'linked document registration' | 'agreement approval' | 'education booklet' | 'document sections' | 'document section upload' | 'fulfillment acceptance' | 'invoice issuance' | 'invoice settlement', readonly status: number) {
     super(`Gateway ${operation} failed with HTTP ${status}.`)
   }
 }
@@ -964,6 +966,32 @@ export class AntifraudGatewayClient {
     return {entries: entries.map(parseFulfillmentRequestSummary), ...(nextCursor ? {nextCursor} : {})}
   }
 
+  async readInvoiceSettlement(selection: InvoiceSettlementSelection) {
+    return this.#exchangeInvoiceSettlement(selection)
+  }
+
+  async recordInvoiceSettlementReceipt(selection: InvoiceSettlementSelection, receiptReference: string) {
+    if (typeof receiptReference !== 'string' || !invoiceSettlementReceiptReference.test(receiptReference)) {
+      throw new TypeError('A provider receipt reference is required.')
+    }
+    const settlement = await this.#exchangeInvoiceSettlement(selection, {receiptReference})
+    if (!settlement.receipts.some(receipt => receipt.receiptReference === receiptReference)) {
+      throw new Error('The verified invoice settlement receipt is missing.')
+    }
+    return settlement
+  }
+
+  async #exchangeInvoiceSettlement(selection: InvoiceSettlementSelection, command?: {receiptReference: string}) {
+    const {invoiceReference, invoiceVersion} = selection
+    if (typeof invoiceReference !== 'string' || !fulfillmentRequestShape.test(invoiceReference)) {
+      throw new TypeError('An invoice settlement reference is required.')
+    }
+    assertSha3_384EvidenceContentId(invoiceVersion)
+    const response = await this.#requestProtectedDocument('/v1/document-index/invoice-settlements/' + invoiceReference,
+      command ? 'POST' : 'GET', command, 'invoice settlement')
+    return parseInvoiceSettlement({invoiceReference, invoiceVersion}, await readProtectedDocumentJson(response, 256 * 1024))
+  }
+
   async requestInvoiceIssuance(invoiceReference: string): Promise<InvoiceIssuanceRequestSummary> {
     if (typeof invoiceReference !== 'string' || !fulfillmentRequestShape.test(invoiceReference)) {
       throw new TypeError('Invalid approved invoice reference.')
@@ -1215,7 +1243,7 @@ export class AntifraudGatewayClient {
 
   async #requestProtectedDocument(
     path: string, method: 'GET' | 'POST' | 'DELETE', body?: object,
-    operation: 'document disclosure' | 'linked document registration' | 'agreement approval' | 'education booklet' | 'document sections' | 'document section upload' | 'fulfillment acceptance' | 'invoice issuance' = 'document disclosure',
+    operation: 'document disclosure' | 'linked document registration' | 'agreement approval' | 'education booklet' | 'document sections' | 'document section upload' | 'fulfillment acceptance' | 'invoice issuance' | 'invoice settlement' = 'document disclosure',
     pagination?: string | URLSearchParams,
   ): Promise<Response> {
     this.#requireProtectedEndpoint(path, operation)
@@ -1265,7 +1293,7 @@ export class AntifraudGatewayClient {
     if (!bearerCredential) throw new TypeError('A bearer credential is required.')
     return this.#fetch(`${this.#baseUrl}${path}`, {
       method,
-      ...(protectedRequest ? {redirect: 'error' as const, signal: AbortSignal.timeout(20_000)} : {}),
+      ...(protectedRequest ? {redirect: 'error' as const, cache: 'no-store' as const, signal: AbortSignal.timeout(20_000)} : {}),
       headers: {
         ...(protectedRequest ? {accept: 'application/json'} : {}),
         authorization: `Bearer ${bearerCredential}`,
