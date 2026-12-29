@@ -2,7 +2,8 @@ import {invoiceSettlementReceiptReference, parseInvoiceSettlement, parseRegister
 export type {InvoiceSettlement, InvoiceSettlementBalance, InvoiceSettlementSelection} from './invoice-settlement-response.js'
 import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
-import {correlateInvoiceCommunicationReply, invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage,
+import {correlateInvoiceCommunicationReply, documentSectionReadMessage, invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage,
+  type RegisteredOperationResultField,
   maximumInvoiceCommunicationEnvelopeBytes, requireEncryptedInvoiceCommunication,
   readInvoiceOriginalChunk, invoiceCommunicationChunkSize, type InvoiceCommunicationRepresentation,
   type RegisteredInvoiceCommunication} from './invoice-verification-communication.js'
@@ -37,6 +38,7 @@ export type GatewayClientOptions = Readonly<{
   bearerCredential(): Promise<string>
   fetch?: typeof globalThis.fetch
   invoiceCommunication?: RegisteredInvoiceCommunication
+  registeredSectionReads?: true
   /** Protected HTTP is permitted only for explicit loopback tests under NODE_ENV=test. */
   allowLocalTestEndpoint?: boolean
 }>
@@ -567,6 +569,7 @@ export class AntifraudGatewayClient {
   readonly #fetch: typeof globalThis.fetch
   readonly #allowLocalTestEndpoint: boolean
   readonly #invoiceCommunication: GatewayClientOptions['invoiceCommunication']
+  readonly #registeredSectionReads: boolean
 
   constructor(options: GatewayClientOptions) {
     this.#baseUrl = options.baseUrl.replace(/\/$/u, '')
@@ -574,6 +577,7 @@ export class AntifraudGatewayClient {
     this.#fetch = options.fetch ?? globalThis.fetch
     this.#allowLocalTestEndpoint = options.allowLocalTestEndpoint === true
     this.#invoiceCommunication = options.invoiceCommunication
+    this.#registeredSectionReads = options.registeredSectionReads === true
   }
 
   async verifyCredentialPresentation(input: CredentialPresentationSubmission): Promise<CredentialPresentationVerificationResult> {
@@ -896,8 +900,8 @@ export class AntifraudGatewayClient {
   }
 
   async listDocumentSections(): Promise<readonly DocumentSectionSummary[]> {
-    const response = await this.#requestProtectedDocument(sectionPath, 'GET', undefined, 'document sections')
-    const {sections} = await readProtectedDocumentJson(response, 128 * 1024)
+    const {sections} = this.#registeredSectionReads ? await this.#readRegisteredSection() :
+      await readProtectedDocumentJson(await this.#requestProtectedDocument(sectionPath, 'GET', undefined, 'document sections'), 128 * 1024)
     if (!Array.isArray(sections) || sections.length > 128) throw new Error('Invalid Gateway document section catalog.')
     return sections.map((value: Partial<DocumentSectionSummary>) => {
       if (!value || typeof value.id !== 'string' || !documentSectionId.test(value.id)
@@ -923,8 +927,8 @@ export class AntifraudGatewayClient {
     requireSectionId(section)
     if (cursor !== undefined && !documentSectionEntryId.test(cursor)) throw new TypeError('Invalid document cursor.')
     const query = cursor ? new URLSearchParams({cursor}) : undefined
-    const response = await this.#requestProtectedDocument(sectionPath + '/' + section, 'GET', undefined, 'document sections', query)
-    const {entries, nextCursor} = await readProtectedDocumentJson(response, 64 * 1024)
+    const {entries, nextCursor} = this.#registeredSectionReads ? await this.#readRegisteredSection(section, cursor) :
+      await readProtectedDocumentJson(await this.#requestProtectedDocument(sectionPath + '/' + section, 'GET', undefined, 'document sections', query), 64 * 1024)
     if (!Array.isArray(entries) || entries.length > 25
       || (nextCursor !== undefined && (typeof nextCursor !== 'string' || !documentSectionEntryId.test(nextCursor)))) {
       throw new Error('Invalid Gateway document section page.')
@@ -932,7 +936,15 @@ export class AntifraudGatewayClient {
     return {entries: entries.map(parseSectionEntry), ...(nextCursor ? {nextCursor} : {})}
   }
 
+  async #readRegisteredSection(section?: string, cursor?: string) {
+    const ready = await this.#prepareInvoiceCommunication(documentSectionReadMessage(section, cursor),
+      section === undefined ? 'sections' : 'page')
+    await ready.submit()
+    return (await ready.readReply()).result
+  }
+
   async uploadSectionDocument(section: string, input: ConfidentialArtifactGatewayRequest): Promise<SectionDocumentEntry> {
+    this.#requireSectionCompatibility()
     requireSectionId(section)
     const [document] = input.document.documents
     if (!document || input.document.documents.length !== 1) throw new TypeError('One document is required.')
@@ -948,6 +960,7 @@ export class AntifraudGatewayClient {
   async linkSectionDocument(section: string, command: Readonly<{
     documentReference: string; classification: string; providerReference: string; providerDocumentReference: string
   }>): Promise<SectionDocumentEntry> {
+    this.#requireSectionCompatibility()
     requireSectionId(section)
     const {documentReference, classification, providerReference, providerDocumentReference} = command
     if (!documentIndexReference.test(documentReference) || !documentIndexReference.test(classification)
@@ -964,12 +977,17 @@ export class AntifraudGatewayClient {
   }
 
   async readSectionDocument(section: string, entryId: string, artifactId: string): Promise<OriginalArtifact> {
+    this.#requireSectionCompatibility()
     requireSectionId(section)
     if (!documentSectionEntryId.test(entryId)) throw new TypeError('A valid document entry identifier is required.')
     assertSha3_384EvidenceContentId(artifactId)
     const response = await this.#requestProtectedDocument(sectionPath + '/' + section + '/' + entryId + '/file',
       'GET', undefined, 'document sections')
     return readVerifiedArtifact(response, artifactId, 8 * 1024 * 1024)
+  }
+
+  #requireSectionCompatibility() {
+    if (this.#registeredSectionReads) throw new Error('This document operation is unavailable on the registered transport.')
   }
 
   async listEducationBookletItems(after?: string): Promise<Readonly<{
@@ -1161,7 +1179,7 @@ export class AntifraudGatewayClient {
   }
 
   async #prepareInvoiceCommunication(message: ReturnType<typeof invoiceVerificationMessage>,
-    resultField: 'receipt' | 'settlement' | 'recorded-settlement' = 'receipt') {
+    resultField: RegisteredOperationResultField = 'receipt') {
     const communication = this.#invoiceCommunication
     if (!communication) throw new Error('Registered invoice Communications are unavailable.')
     this.#requireProtectedEndpoint(invoiceCommunicationPath, 'invoice verification')

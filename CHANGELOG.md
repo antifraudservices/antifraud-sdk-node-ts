@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read the document section catalog and pages through the shared BFF and the registered encrypted Communication exchange, with no Gateway GET fallback for those reads.
+
 ## 0.11.0 - 2026-12-29
 
 - Prepare registered settlement receipt recording and verify the correlated durable acknowledgment through encrypted Communications.

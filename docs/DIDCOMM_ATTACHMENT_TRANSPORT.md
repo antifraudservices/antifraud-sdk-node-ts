@@ -16,3 +16,23 @@ The released implementation:
 
 Additional media types, timeout handling and a real environment delivery remain
 separate acceptance gates; local HTTP fixtures are not deployment evidence.
+
+## Registered section catalog and page reads
+
+The Personal and Professional section BFFs share the same Node handler.
+Set `ANTIFRAUD_DOCUMENT_REGISTERED_SECTION_READS=true` to select this
+profile with a Gateway configured for registered section reads. The trusted
+session module supplies `resolveSectionCommunication(cookie)` alongside
+`resolveDocumentSession(cookie)`. Resolve both against the same current
+session and enrolled Gateway. The custody adapter signs and encrypts the
+request and authenticates the Gateway's encrypted reply.
+
+The SDK authors the ordered JSON:API Communication and its operation
+document attachment. Both submit and result retrieval use HTTPS POST.
+The SDK validates message, thread and Communication correlation before
+projecting the catalog or page. Missing custody and a refused result
+terminate the request. Catalog and page reads never retry a direct Gateway
+GET under this profile. The registered configuration refuses uploads,
+external link filing and original downloads until their registered
+operations are available. Keep the profile out of the general section
+deployment until those journeys are accepted.

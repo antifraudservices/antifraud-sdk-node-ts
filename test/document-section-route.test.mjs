@@ -18,6 +18,69 @@ const classification = 'https://schema.org/DigitalDocument'
 const entry = {entryId, artifactId, documentReference, classification, origin: 'uploaded', mediaType: 'application/pdf',
   indexedAt: '2026-12-26T20:00:00.000Z'}
 
+test('a registered section BFF uses only encrypted POST for reads and refuses missing or withdrawn custody', async () => {
+  const cursor = 'a'.repeat(64)
+  const catalog = [{id: 'agreements', classifications: [{id: classification, mediaTypes: ['application/pdf']}], read: true, write: false}]
+  const path = '/v1/didcomm/communications'
+  const requests = []
+  let message
+  let admitted = true
+  let custodyAvailable = true
+  let currentReply = true
+  const handler = sdk.createDocumentSectionRoute({
+    portalOrigin: portal, gatewayEndpoint: gateway,
+    resolveSession: async () => ({gatewayAccessToken: 'holder-token'}),
+    resolveSectionCommunication: async cookie => {
+      assert.equal(cookie, 'session=holder')
+      if (custodyAvailable) return {
+        async seal(request) {message = request; return 'header.key.iv.ciphertext.tag'},
+        async openVerifiedReply() {
+          const operation = message.attachments[0].data.json.data[0]
+          const communicationId = message.body.data[0].id
+          const result = operation.id === 'catalog' ? {sections: catalog} : {page: {entries: [entry], nextCursor: cursor}}
+          return {inReplyTo: message.id, threadId: currentReply ? message.thid : 'unrelated', results: [{communicationId, ...result}]}
+        },
+      }
+    },
+    fetch: async (input, init) => {
+      const target = new URL(input)
+      assert.equal(target.origin, gateway)
+      assert.equal(target.search, '')
+      assert.equal(init.method, 'POST')
+      assert.equal(init.redirect, 'error')
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer holder-token')
+      assert.deepEqual(JSON.parse(init.body), {request: 'header.key.iv.ciphertext.tag'})
+      requests.push(target.pathname)
+      if (target.pathname === path) return new Response(null, {status: 202})
+      assert.equal(target.pathname, path + '/_result')
+      return admitted ? Response.json({response: 'reply.key.iv.ciphertext.tag'}) : Response.json({}, {status: 404})
+    },
+  })
+  const get = (query = '') => handler(new Request(api + query, {headers: {
+    cookie: 'session=holder', 'sec-fetch-site': 'same-origin',
+  }}))
+  assert.deepEqual((await (await get()).json()).sections, catalog)
+  assert.deepEqual(message.attachments[0].data.json.data, [{type: 'DocumentSection', id: 'catalog',
+    meta: {request: {method: 'GET', operation: 'read-document-section-catalog'}}}])
+  assert.equal(message.body.data[0].relationships.operationDocument.data.id, message.attachments[0].id)
+  const query = '?section=agreements&cursor=' + cursor
+  assert.deepEqual(await (await get(query)).json(), {entries: [entry], nextCursor: cursor})
+  assert.deepEqual(message.attachments[0].data.json.data, [{type: 'DocumentSection', id: 'agreements',
+    meta: {request: {method: 'GET', operation: 'list-document-section'}, cursor}}])
+  currentReply = false
+  assert.equal((await get()).status, 502)
+  admitted = false
+  assert.equal((await get(query)).status, 404)
+  custodyAvailable = false
+  assert.equal((await get()).status, 503)
+  const download = '?section=agreements&entry=' + entryId + '&version=' + artifactId
+  assert.equal((await get(download)).status, 503)
+  assert.equal((await handler(new Request(api + '?section=agreements', {method: 'POST',
+    headers: {cookie: 'session=holder', origin: portal},
+  }))).status, 503)
+  assert.deepEqual(requests, Array.from({length: 4}, () => [path, path + '/_result']).flat())
+})
+
 test('serves the catalog, an exact upload and link, and a digest-verified private download', async () => {
   let calls = 0
   let replaced = false

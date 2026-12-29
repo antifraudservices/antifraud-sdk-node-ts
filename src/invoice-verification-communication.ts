@@ -32,9 +32,16 @@ export function invoiceSettlementMessage(invoiceReference: string, manifestVersi
   return invoiceMessage(invoiceReference, metadata, 'Invoice')
 }
 
+export function documentSectionReadMessage(section?: string, cursor?: string) {
+  return invoiceMessage(section ?? 'catalog', {
+    request: {method: 'GET', operation: section === undefined ? 'read-document-section-catalog' : 'list-document-section'},
+    ...(cursor === undefined ? {} : {cursor}),
+  }, 'DocumentSection')
+}
+
 function invoiceMessage(artifactId: string, meta: Readonly<{request: Readonly<{method: 'GET' | 'POST'; operation: string}>;
   manifestVersion?: string; grantId?: string; ublGrantId?: string; representation?: InvoiceCommunicationRepresentation;
-  offset?: number; cursor?: string; receiptReference?: string}>, type: 'DigitalDocument' | 'Invoice' = 'DigitalDocument') {
+  offset?: number; cursor?: string; receiptReference?: string}>, type: 'DigitalDocument' | 'Invoice' | 'DocumentSection' = 'DigitalDocument') {
   const id = randomUUID()
   const communicationId = randomUUID()
   const attachmentId = randomUUID()
@@ -68,18 +75,21 @@ function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
+export type RegisteredOperationResultField = 'receipt' | 'settlement' | 'recorded-settlement' | 'sections' | 'page'
+
 export function correlateInvoiceCommunicationReply(payload: unknown, messageId: string, threadId: string,
-  communicationId: string, resultField: 'receipt' | 'settlement' | 'recorded-settlement') {
+  communicationId: string, resultField: RegisteredOperationResultField) {
   if (object(payload) && payload.inReplyTo === messageId && payload.threadId === threadId
     && Array.isArray(payload.results) && payload.results.length === 1) {
     const [result] = payload.results
     if (object(result) && result.communicationId === communicationId) {
       const recording = resultField === 'recorded-settlement'
       const value = result[recording ? 'settlement' : resultField]
-      if (object(value) && (!recording || result.receiptRecorded === true)) return value
+      if (resultField === 'sections' && Array.isArray(value)) return {sections: value}
+      if (resultField !== 'sections' && object(value) && (!recording || result.receiptRecorded === true)) return value
     }
   }
-  throw new Error('The expected invoice verification reply is unavailable.')
+  throw new Error('The expected registered Communication reply is unavailable.')
 }
 
 export function readInvoiceOriginalChunk(payload: unknown, expected: ChunkSelection & Readonly<{
