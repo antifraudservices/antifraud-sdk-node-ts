@@ -23,6 +23,14 @@ This package will implement Node.js transport and server-side adapters over [ant
 
 It will not contain React components, product screens, ledger deployment code, provider signing keys, or tenant-specific configuration.
 
+`readQuickBooksBillReview` reuses the enrolled accounting connector's
+verified PDF and UBL disclosure reads, then maps the approved organization,
+vendor, currency, payable account and item identifiers into a proposed
+QuickBooks bill. It retains the exact invoice reference and manifest
+version separately from QuickBooks numbering. Taxed invoices require a
+destination tax mapping. The output is for accounting review before any
+QuickBooks write.
+
 ## Browser, backend, and provider boundary
 
 A browser starts a presentation through its application backend. The backend may protect transaction continuity and call a trusted verifier, but it does not turn presentation verification into credential issuance.

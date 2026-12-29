@@ -15,6 +15,7 @@ export * from './credential-authorization-code-verifier.js'
 export {walletHolderProofAlgorithms, type WalletHolderProofAlgorithm} from './wallet-holder-signature.js'
 
 export * from './ubl-invoice.js'
+export * from './quickbooks-bill-review.js'
 
 export * from './agreement-approval-route.js'
 

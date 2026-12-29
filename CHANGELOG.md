@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prepare a QuickBooks Online bill review from the registered connector's verified UBL with explicit source, vendor, currency and item mappings.
+
 - Recover exact section originals from correlated registered DIDComm attachments and verify the complete content digest before releasing a download.
 
 - Read the document section catalog and pages through the shared BFF and the registered encrypted Communication exchange, with no Gateway GET fallback for those reads.
