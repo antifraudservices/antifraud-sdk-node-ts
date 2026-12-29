@@ -105,8 +105,8 @@ export async function readDisclosedInvoiceForDraft(
   const check = () => Promise.all([recheck(pdf, 'invoice-pdf'), recheck(ubl, 'invoice-ubl')])
   await check()
   const [pdfOriginal, ublOriginal] = await Promise.all([
-    client.readDisclosedArtifact(pdf, 8 * 1024 * 1024),
-    client.readDisclosedArtifact(ubl, 512 * 1024),
+    client.readDisclosedArtifact(pdf, 8 * 1024 * 1024, {manifestVersion, representation: 'invoice-pdf'}),
+    client.readDisclosedArtifact(ubl, 512 * 1024, {manifestVersion, representation: 'invoice-ubl'}),
   ])
   if (pdfOriginal.mediaType !== 'application/pdf' || ublOriginal.mediaType !== 'application/xml') {
     throw new Error('The disclosed original media type does not match its invoice representation.')

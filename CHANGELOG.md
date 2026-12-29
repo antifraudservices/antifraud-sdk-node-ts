@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use registered Communications for installation-scoped disclosure discovery, signed invoice proof and exact original or paired checkout receipt retrieval. Reuse the delegated PDF route for configured professional access.
+
 - Download indexed PDF, UBL and checkout receipt bytes through registered encrypted Communications. Require correlated ordered attachments and verify the complete file digest before returning data to the BFF.
 
 ## 0.7.0 - 2026-12-29

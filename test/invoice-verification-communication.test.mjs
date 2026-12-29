@@ -1,7 +1,8 @@
 // Flow contract: a registered invoice client prepares one exact-version Communication and reuses
 // its sealed bytes for retries and reply retrieval. Accept only the checked reply for the same
 // message, thread, Communication and invoice. A trusted BFF retrieves the complete PDF through
-// encrypted chunks, withholds partial bytes, and never uses a Gateway file GET.
+// encrypted chunks, withholds partial bytes, and never uses a Gateway file GET. A delegated BFF
+// selects the live grant rather than borrowing the index holder session.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -40,7 +41,7 @@ function fixture() {
       const communicationId = request.body.data[0].id
       const {meta} = request.attachments[0].data.json.data[0]
       const result = {inReplyTo: request.id, threadId: request.thid, results: [{communicationId, receipt}], ...changes}
-      if (meta.request.operation !== 'read-invoice-chunk') return result
+      if (!['read-invoice-chunk', 'read-disclosed-invoice-chunk'].includes(meta.request.operation)) return result
       const chunk = Buffer.from(bytes.subarray(meta.offset, meta.offset + 32 * 1024))
       if (corruptChunk && meta.offset > 0) chunk[0] ^= 1
       return {...result, body: {data: [{type: 'Communication', id: communicationId,
@@ -122,4 +123,28 @@ test('rejects an original whose later chunk is withdrawn or changes the original
   damaged.damageFinalChunk()
   await assert.rejects(new AntifraudGatewayClient(withdrawn.options).readVerifiedIndexedInvoiceOriginal(selection), {status: 404})
   await assert.rejects(new AntifraudGatewayClient(damaged.options).readVerifiedIndexedInvoiceOriginal(selection))
+})
+
+
+test('retrieves a delegated PDF through the registered grant over encrypted POST', async () => {
+  const source = fixture()
+  const grant = {id: 'e2680039-9bab-4e9d-a271-406654b49ae6', artifactId}
+  const selection = {kind: 'disclosed', grant, invoiceReference: receipt.invoiceReference,
+    manifestVersion, gatewayAccessToken: 'buyer-session'}
+  source.changeReply({results: [{communicationId: undefined, receipt: {...receipt, representation: 'invoice-pdf'}}]})
+  const transport = {...source.options.invoiceCommunication, async openVerifiedReply(ciphertext) {
+    const response = await source.options.invoiceCommunication.openVerifiedReply(ciphertext)
+    response.results[0].communicationId = source.sealed.body.data[0].id
+    return response
+  }}
+  const route = createVerifiedInvoicePdfRoute({portalOrigin: 'https://portal.example.invalid', gatewayEndpoint: baseUrl,
+    resolveSelection: async () => selection, resolveInvoiceCommunication: async () => transport, fetch: source.options.fetch})
+  const response = await route(new Request('https://portal.example.invalid/api/invoices/pdf?invoice=invoice%3A1',
+    {headers: {'sec-fetch-site': 'same-origin', cookie: 'session:professional'}}))
+  assert.equal(response.status, 200)
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes)
+  assert.equal(source.sealed.attachments[0].data.json.data[0].meta.grantId, grant.id)
+  assert.equal(source.sealed.attachments[0].data.json.data[0].meta.request.operation, 'read-disclosed-invoice-chunk')
+  assert.deepEqual(source.requests.map(({method, path}) => [method, path]),
+    [['POST', submitPath], ['POST', replyPath], ['POST', submitPath], ['POST', replyPath]])
 })
