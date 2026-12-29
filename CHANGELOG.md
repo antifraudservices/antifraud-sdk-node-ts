@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- File exact browser uploads through the registered section BFF and verify the correlated Gateway receipt without a direct route fallback.
+
 - Register governed document links over the encrypted section exchange and bind the filed entry to the previewed content identifier.
 
 - Prepare a QuickBooks Online bill review from the registered connector's verified UBL with explicit source, vendor, currency and item mappings.

@@ -1,9 +1,11 @@
 import {randomUUID} from 'node:crypto'
+import type {ConfidentialArtifactGatewayRequest} from './antifraud-gateway-client.js'
 import {readDidCommCommunicationBatch} from 'antifraud-data-utils-ts/didcomm-contracts'
 
 export const invoiceCommunicationPath = '/v1/didcomm/communications'
 export const invoiceCommunicationResultPath = invoiceCommunicationPath + '/_result'
 export const maximumInvoiceCommunicationEnvelopeBytes = 128 * 1024
+export const maximumSectionUploadCommunicationEnvelopeBytes = 2 * 1024 * 1024
 
 export const invoiceCommunicationChunkSize = 32 * 1024
 export type InvoiceCommunicationRepresentation = 'invoice-pdf' | 'invoice-ubl' | 'checkout-receipt'
@@ -55,9 +57,24 @@ export function documentSectionLinkMessage(section: string, command: SectionLink
       : {method: 'POST', operation: 'register-document-section-link'}}, 'DocumentSection')
 }
 
+export function documentSectionUploadMessage(section: string, input: ConfidentialArtifactGatewayRequest) {
+  const {attachment, document, fileName} = input
+  const message = invoiceMessage(section, {document, fileName,
+    request: {method: 'POST', operation: 'upload-document-section'}}, 'DocumentSection')
+  const [communication] = message.body.data
+  return {...message,
+    body: {data: [{...communication, relationships: {...communication.relationships,
+      attachments: {data: [{type: 'Attachment', id: attachment.id}]},
+    }}]},
+    attachments: [...message.attachments, attachment] as const,
+  } as const
+}
+
+export type RegisteredCommunicationMessage = ReturnType<typeof invoiceVerificationMessage | typeof documentSectionUploadMessage>
+
 function invoiceMessage(artifactId: string, meta: Readonly<{request: Readonly<{method: 'GET' | 'POST'; operation: string}>;
   manifestVersion?: string; grantId?: string; ublGrantId?: string; representation?: InvoiceCommunicationRepresentation;
-  offset?: number; cursor?: string; receiptReference?: string; entryId?: string; artifactId?: string}> & Partial<SectionLinkCommand>,
+  offset?: number; cursor?: string; receiptReference?: string; entryId?: string; artifactId?: string}> & Partial<SectionLinkCommand & Pick<ConfidentialArtifactGatewayRequest, 'document' | 'fileName'>>,
   type: 'DigitalDocument' | 'Invoice' | 'DocumentSection' = 'DigitalDocument') {
   const id = randomUUID()
   const communicationId = randomUUID()
@@ -76,12 +93,12 @@ function invoiceMessage(artifactId: string, meta: Readonly<{request: Readonly<{m
 
 /** Registered, server-side custody. The opener authenticates the expected Gateway, recipient and live reply profile. */
 export type RegisteredInvoiceCommunication = Readonly<{
-  seal(message: ReturnType<typeof invoiceVerificationMessage>): Promise<string>
+  seal(message: RegisteredCommunicationMessage): Promise<string>
   openVerifiedReply(encrypted: string): Promise<unknown>
 }>
 
-export function requireEncryptedInvoiceCommunication(value: unknown): string {
-  if (typeof value !== 'string' || value.length > maximumInvoiceCommunicationEnvelopeBytes
+export function requireEncryptedInvoiceCommunication(value: unknown, maximumBytes = maximumInvoiceCommunicationEnvelopeBytes): string {
+  if (typeof value !== 'string' || value.length > maximumBytes
     || !/^(?:[A-Za-z0-9_-]+\.){4}[A-Za-z0-9_-]+$/u.test(value)) {
     throw new Error('An encrypted invoice Communication is required.')
   }

@@ -1,5 +1,6 @@
 // Flow contract: the same-origin portal preserves approved catalog labels, reports validated upload refusals, files and lists governed originals through the authenticated SDK, then releases only bytes matching the selected version. The session owns provider choices and the browser cannot supply organization authority.
 // Registered original downloads reassemble correlated DIDComm attachments and withhold every byte on later denial or digest mismatch.
+// Registered uploads bind the original attachment, retain the existing portal size bound and require a correlated receipt.
 // Registered link filing pins the provider preview and sends only encrypted Communications to the Gateway.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
@@ -19,6 +20,55 @@ const entryId = createHash('sha256').update(JSON.stringify([documentReference, a
 const classification = 'https://schema.org/DigitalDocument'
 const entry = {entryId, artifactId, documentReference, classification, origin: 'uploaded', mediaType: 'application/pdf',
   indexedAt: '2026-12-26T20:00:00.000Z'}
+
+test('files the exact browser upload by encrypted POST and verifies the receipt', async () => {
+  const large = Buffer.concat([pdf, Buffer.alloc(700 * 1024 - pdf.length, 32)])
+  const version = buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').update(large).digest())
+  const uploaded = {...entry, artifactId: version,
+    entryId: createHash('sha256').update(JSON.stringify([documentReference, version])).digest('hex')}
+  const envelope = 'header.key.iv.' + 'x'.repeat(1600000) + '.tag'
+  const paths = []
+  let message
+  let wrongVersion = false
+  const handler = sdk.createDocumentSectionRoute({
+    portalOrigin: portal, gatewayEndpoint: gateway,
+    resolveSession: async () => ({gatewayAccessToken: 'holder-token'}),
+    resolveSectionCommunication: async () => ({
+      async seal(request) {message = request; return envelope},
+      async openVerifiedReply() {
+        return {inReplyTo: message.id, threadId: message.thid, results: [{
+          communicationId: message.body.data[0].id, entry: wrongVersion ? entry : uploaded,
+        }]}
+      },
+    }),
+    fetch: async (url, init) => {
+      assert.equal(init.method, 'POST')
+      assert.equal(JSON.parse(init.body).request, envelope)
+      const path = new URL(url).pathname
+      paths.push(path)
+      return path.endsWith('/_result') ? Response.json({response: 'reply.key.iv.ciphertext.tag'})
+        : new Response(null, {status: 202})
+    },
+  })
+  const send = () => handler(new Request(api + '?section=agreements', {
+    method: 'POST', headers: {cookie: 'session=holder', origin: portal, 'content-type': 'application/pdf', 'x-document-filename': 'Original.pdf',
+      'x-document-classification': classification, 'x-document-reference': documentReference},
+    body: large,
+  }))
+  const response = await send()
+  assert.equal(response.status, 201)
+  assert.deepEqual(await response.json(), {entry: uploaded})
+  const [operation, file] = message.attachments
+  assert.deepEqual(operation.data.json.data[0].meta.request, {method: 'POST', operation: 'upload-document-section'})
+  assert.equal(operation.data.json.data[0].meta.document.documents[0].attachment.contentId, version)
+  assert.equal(operation.data.json.data[0].meta.fileName, 'Original.pdf')
+  assert.deepEqual(message.body.data[0].relationships.attachments.data, [{type: 'Attachment', id: file.id}])
+  assert.deepEqual(Buffer.from(file.data.base64, 'base64url'), large)
+  wrongVersion = true
+  assert.equal((await send()).status, 502)
+  const path = '/v1/didcomm/communications'
+  assert.deepEqual(paths, [path, path + '/_result', path, path + '/_result'])
+})
 
 test('files the exact authorized provider link through registered POST without a fallback', async () => {
   const requests = []

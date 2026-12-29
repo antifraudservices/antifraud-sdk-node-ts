@@ -75,9 +75,6 @@ export function createDocumentSectionRoute(config: SectionPortalConfiguration) {
       const section = params.get('section')
       if (!(reading && params.size === 0)
         && (!section || !documentSectionId.test(section) || params.getAll('section').length !== 1)) return invalid()
-      if (config.resolveSectionCommunication && !reading && !isLinkRequest(request)) {
-        return answer({error: 'This document operation is unavailable on the registered transport.'}, 503)
-      }
       const communication = await config.resolveSectionCommunication?.(cookie)
       if (config.resolveSectionCommunication && !communication) {
         return answer({error: 'Document sections are unavailable on this portal.'}, 503)
