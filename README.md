@@ -331,6 +331,14 @@ reference and receives the private balance and receipt projection.
 The host derives the exact authorized version and Gateway token and
 rechecks them before releasing the response. The route serves GET only.
 
+For a registered section deployment, the shared document BFF seals the
+section upload as an encrypted Communication and submits it by POST.
+It places the original in the top-level DIDComm attachments and checks
+that the correlated filing receipt matches the exact uploaded version.
+The original remains limited to 700 KiB. Enable registered section uploads
+in the Gateway and configure its enrolled writer and custody before using
+this BFF path.
+
 For registered settlement reads, use
 `AntifraudGatewayClient.readRegisteredInvoiceSettlement` with registered
 custody and the exact signed invoice version. The client sends the

@@ -2,10 +2,10 @@ import {invoiceSettlementReceiptReference, parseInvoiceSettlement, parseRegister
 export type {InvoiceSettlement, InvoiceSettlementBalance, InvoiceSettlementSelection} from './invoice-settlement-response.js'
 import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
-import {correlateInvoiceCommunicationReply, documentSectionReadMessage, documentSectionOriginalMessage, documentSectionLinkMessage,
+import {correlateInvoiceCommunicationReply, documentSectionReadMessage, documentSectionOriginalMessage, documentSectionLinkMessage, documentSectionUploadMessage,
   invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage,
-  type RegisteredOperationResultField, type SectionLinkCommand,
-  maximumInvoiceCommunicationEnvelopeBytes, requireEncryptedInvoiceCommunication,
+  type RegisteredOperationResultField, type SectionLinkCommand, type RegisteredCommunicationMessage,
+  maximumInvoiceCommunicationEnvelopeBytes, maximumSectionUploadCommunicationEnvelopeBytes, requireEncryptedInvoiceCommunication,
   readInvoiceOriginalChunk, invoiceCommunicationChunkSize, type InvoiceCommunicationRepresentation,
   type RegisteredInvoiceCommunication} from './invoice-verification-communication.js'
 export type {RegisteredInvoiceCommunication} from './invoice-verification-communication.js'
@@ -945,12 +945,14 @@ export class AntifraudGatewayClient {
   }
 
   async uploadSectionDocument(section: string, input: ConfidentialArtifactGatewayRequest): Promise<SectionDocumentEntry> {
-    this.#requireSectionCompatibility()
     requireSectionId(section)
     const [document] = input.document.documents
     if (!document || input.document.documents.length !== 1) throw new TypeError('One document is required.')
-    const response = await this.#requestProtectedDocument(sectionPath + '/' + section + '/uploads', 'POST', input, 'document section upload')
-    const entry = parseSectionEntry(await readProtectedDocumentJson(response, 4096))
+    const receipt = this.#registeredSectionReads
+      ? await this.#uploadRegisteredSection(section, input)
+      : await readProtectedDocumentJson(await this.#requestProtectedDocument(
+        sectionPath + '/' + section + '/uploads', 'POST', input, 'document section upload'), 4096)
+    const entry = parseSectionEntry(receipt)
     if (entry.origin !== 'uploaded' || entry.artifactId !== document.attachment.contentId || entry.documentReference !== document.id
       || entry.classification !== document.additionalType || entry.mediaType !== document.attachment.mediaType) {
       throw new Error('The Gateway upload receipt does not identify this document.')
@@ -1027,8 +1029,10 @@ export class AntifraudGatewayClient {
     return Object.freeze(original)
   }
 
-  #requireSectionCompatibility() {
-    if (this.#registeredSectionReads) throw new Error('This document operation is unavailable on the registered transport.')
+  async #uploadRegisteredSection(section: string, input: ConfidentialArtifactGatewayRequest) {
+    const ready = await this.#prepareInvoiceCommunication(documentSectionUploadMessage(section, input), 'entry', true)
+    await ready.submit()
+    return (await ready.readReply()).result
   }
 
   async listEducationBookletItems(after?: string): Promise<Readonly<{
@@ -1219,16 +1223,18 @@ export class AntifraudGatewayClient {
       this.#parseIndexedInvoiceRepresentations((await prepared.readReply()).result, artifactId, manifestVersion)}
   }
 
-  async #prepareInvoiceCommunication(message: ReturnType<typeof invoiceVerificationMessage>,
-    resultField: RegisteredOperationResultField = 'receipt') {
+  async #prepareInvoiceCommunication(message: RegisteredCommunicationMessage,
+    resultField: RegisteredOperationResultField = 'receipt', sectionUpload = false) {
     const communication = this.#invoiceCommunication
     if (!communication) throw new Error('Registered invoice Communications are unavailable.')
     this.#requireProtectedEndpoint(invoiceCommunicationPath, 'invoice verification')
     const {id, thid, body: {data: [{id: communicationId}]}} = message
-    const envelope = {request: requireEncryptedInvoiceCommunication(await communication.seal(message))}
+    const limit = sectionUpload ? maximumSectionUploadCommunicationEnvelopeBytes : maximumInvoiceCommunicationEnvelopeBytes
+    const envelope = {request: requireEncryptedInvoiceCommunication(await communication.seal(message), limit)}
+    const purpose = sectionUpload ? 'document section upload' : 'document disclosure'
     return {
       submit: async () => {
-        const response = await this.#requestProtectedDocument(invoiceCommunicationPath, 'POST', envelope)
+        const response = await this.#requestProtectedDocument(invoiceCommunicationPath, 'POST', envelope, purpose)
         await response.body?.cancel().catch(() => undefined)
         if (response.status !== 202) throw new Error('The Gateway did not acknowledge invoice verification.')
       },
