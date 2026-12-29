@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Download indexed PDF, UBL and checkout receipt bytes through registered encrypted Communications. Require correlated ordered attachments and verify the complete file digest before returning data to the BFF.
+
 ## 0.7.0 - 2026-12-29
 
 - Pin the published Antifraud Data Utils 0.9.0 contracts.

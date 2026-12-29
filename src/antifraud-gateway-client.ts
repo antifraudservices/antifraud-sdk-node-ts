@@ -4,6 +4,7 @@ import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
 import {correlateInvoiceVerificationReply, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage,
   maximumInvoiceCommunicationEnvelopeBytes, requireEncryptedInvoiceCommunication,
+  readInvoiceOriginalChunk, invoiceCommunicationChunkSize, type InvoiceCommunicationRepresentation,
   type RegisteredInvoiceCommunication} from './invoice-verification-communication.js'
 export type {RegisteredInvoiceCommunication} from './invoice-verification-communication.js'
 import type {CredentialPresentationSubmission, CredentialPresentationVerificationResult, GaiaXComplianceSubmission} from 'antifraud-data-utils-ts/verification-contracts'
@@ -1092,10 +1093,15 @@ export class AntifraudGatewayClient {
     assertSha3_384EvidenceContentId(artifactId)
     if (!manifestVersion) throw new TypeError('An exact invoice manifest version is required.')
     assertSha3_384EvidenceContentId(manifestVersion)
+    const prepared = await this.#prepareInvoiceCommunication(invoiceVerificationMessage(artifactId, manifestVersion))
+    return {submit: prepared.submit, readReply: async () =>
+      this.#parseIndexedInvoiceRepresentations((await prepared.readReply()).receipt, artifactId, manifestVersion)}
+  }
+
+  async #prepareInvoiceCommunication(message: ReturnType<typeof invoiceVerificationMessage>) {
     const communication = this.#invoiceCommunication
     if (!communication) throw new Error('Registered invoice Communications are unavailable.')
     this.#requireProtectedEndpoint(invoiceCommunicationPath, 'invoice verification')
-    const message = invoiceVerificationMessage(artifactId, manifestVersion)
     const {id, thid, body: {data: [{id: communicationId}]}} = message
     const envelope = {request: requireEncryptedInvoiceCommunication(await communication.seal(message))}
     return {
@@ -1113,8 +1119,7 @@ export class AntifraudGatewayClient {
         const wrapper = await readProtectedDocumentJson(response, maximumInvoiceCommunicationEnvelopeBytes + 32)
         if (Object.keys(wrapper).length !== 1) throw new Error('The expected invoice verification reply is unavailable.')
         const reply = await communication.openVerifiedReply(requireEncryptedInvoiceCommunication(wrapper.response))
-        return this.#parseIndexedInvoiceRepresentations(correlateInvoiceVerificationReply(reply, id, thid, communicationId),
-          artifactId, manifestVersion)
+        return {reply, communicationId, receipt: correlateInvoiceVerificationReply(reply, id, thid, communicationId)}
       },
     }
   }
@@ -1159,13 +1164,46 @@ export class AntifraudGatewayClient {
       ...(checkoutReceiptArtifactId ? {checkoutReceiptArtifactId} : {})}
   }
 
+  async #readIndexedInvoiceByCommunication(selection: Omit<IndexedInvoiceOriginalSelection, 'representation'>,
+    representation: InvoiceCommunicationRepresentation): Promise<OriginalArtifact> {
+    const {artifactId, issuerReference, invoiceReference, manifestVersion} = selection
+    const receipt = representation === 'checkout-receipt'
+    const mediaType = receipt ? 'application/json' : invoiceOriginalMediaType[representation]
+    const limit = receipt ? checkoutReceiptLimit : invoiceOriginalLimit
+    const fileName = receipt ? 'checkout-receipt.json' : representation === 'invoice-pdf' ? 'invoice.pdf' : 'invoice.xml'
+    let original: Uint8Array | undefined
+    let originalId: string | undefined
+    for (let offset = 0; offset < (original?.byteLength ?? 1); offset += invoiceCommunicationChunkSize) {
+      const prepared = await this.#prepareInvoiceCommunication(invoiceVerificationMessage(artifactId, manifestVersion, {representation, offset}))
+      await prepared.submit()
+      const result = await prepared.readReply()
+      const proof = this.#parseIndexedInvoiceRepresentations(result.receipt, artifactId, manifestVersion)
+      const selected = receipt ? proof.checkoutReceiptArtifactId
+        : representation === 'invoice-pdf' ? proof.pdfArtifactId : proof.ublArtifactId
+      if (proof.issuerReference !== issuerReference || proof.invoiceReference !== invoiceReference
+        || !selected || (!receipt && selected !== artifactId) || (originalId !== undefined && originalId !== selected)) {
+        throw new Error('The expected indexed invoice original is unavailable.')
+      }
+      originalId = selected
+      const part = readInvoiceOriginalChunk(result.reply, {communicationId: result.communicationId,
+        artifactId: selected, representation, offset, mediaType, limit, knownLength: original?.byteLength})
+      original ??= new Uint8Array(part.totalBytes)
+      original.set(part.bytes, offset)
+    }
+    if (!original || !originalId) throw new Error('The expected indexed invoice original is unavailable.')
+    assertSha3_384EvidenceContentIdMatchesDigest(originalId, createHash('sha3-384').update(original).digest('base64'))
+    return Object.freeze({mediaType, fileName, bytes: original})
+  }
+
   /** Read the buyer's checkout evidence only while the exact signed pair and receipt remain bound. */
   async readVerifiedIndexedInvoiceCheckoutReceipt(selection: Omit<IndexedInvoiceOriginalSelection, 'representation'>): Promise<OriginalArtifact> {
     const {artifactId, issuerReference, invoiceReference, manifestVersion} = selection
+    assertSha3_384EvidenceContentId(artifactId)
     assertSha3_384EvidenceContentId(manifestVersion)
     if (!isDisclosureReference(issuerReference) || !isDisclosureReference(invoiceReference)) {
       throw new TypeError('An exact indexed invoice selection is required.')
     }
+    if (this.#invoiceCommunication) return this.#readIndexedInvoiceByCommunication(selection, 'checkout-receipt')
     const verify = async () => {
       const proof = await this.readVerifiedIndexedInvoiceRepresentations(artifactId, manifestVersion)
       if (!proof.checkoutReceiptArtifactId || proof.invoiceReference !== invoiceReference
@@ -1194,16 +1232,9 @@ export class AntifraudGatewayClient {
       || (representation !== 'invoice-pdf' && representation !== 'invoice-ubl')) {
       throw new TypeError('A verified indexed invoice reference and representation are required.')
     }
+    if (this.#invoiceCommunication) return this.#readIndexedInvoiceByCommunication(selection, representation)
     const path = '/v1/document-index/invoices/' + artifactId
     const verify = async () => {
-      if (this.#invoiceCommunication) {
-        const proof = await this.readVerifiedIndexedInvoiceRepresentations(artifactId, manifestVersion)
-        const verifiedArtifact = representation === 'invoice-pdf' ? proof.pdfArtifactId : proof.ublArtifactId
-        if (verifiedArtifact !== artifactId || proof.issuerReference !== issuerReference || proof.invoiceReference !== invoiceReference) {
-          throw new Error('The expected indexed invoice proof is unavailable.')
-        }
-        return
-      }
       const response = await this.#requestProtectedDocument(path + '/verification', 'GET')
       const proof = await readProtectedDocumentJson(response, 4096)
       if (proof.status !== 'verified' || proof.artifactId !== artifactId || proof.issuerReference !== issuerReference

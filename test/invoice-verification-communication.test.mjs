@@ -1,6 +1,7 @@
 // Flow contract: a registered invoice client prepares one exact-version Communication and reuses
 // its sealed bytes for retries and reply retrieval. Accept only the checked reply for the same
-// message, thread, Communication and invoice. A trusted BFF can use the same client for a PDF.
+// message, thread, Communication and invoice. A trusted BFF retrieves the complete PDF through
+// encrypted chunks, withholds partial bytes, and never uses a Gateway file GET.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -8,7 +9,7 @@ import {buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
 import {AntifraudGatewayClient, createVerifiedInvoicePdfRoute} from '../dist/index.js'
 
 const id = value => buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').update(value).digest())
-const bytes = Buffer.from('%PDF-1.4\nsynthetic invoice\n%%EOF')
+const bytes = Buffer.from('%PDF-1.4\n' + 'synthetic invoice '.repeat(1900) + '\n%%EOF')
 const artifactId = id(bytes)
 const manifestVersion = id('verified manifest')
 const ublArtifactId = id('invoice XML')
@@ -24,6 +25,8 @@ function fixture() {
   let request
   let changes = {}
   let revoked = false
+  let corruptChunk = false
+  let denyOffset
   let sealCount = 0
   const requests = []
   const invoiceCommunication = {
@@ -34,8 +37,17 @@ function fixture() {
     },
     async openVerifiedReply(ciphertext) {
       assert.equal(ciphertext, 'reply.key.iv.ciphertext.tag')
-      return {inReplyTo: request.id, threadId: request.thid,
-        results: [{communicationId: request.body.data[0].id, receipt}], ...changes}
+      const communicationId = request.body.data[0].id
+      const {meta} = request.attachments[0].data.json.data[0]
+      const result = {inReplyTo: request.id, threadId: request.thid, results: [{communicationId, receipt}], ...changes}
+      if (meta.request.operation !== 'read-invoice-chunk') return result
+      const chunk = Buffer.from(bytes.subarray(meta.offset, meta.offset + 32 * 1024))
+      if (corruptChunk && meta.offset > 0) chunk[0] ^= 1
+      return {...result, body: {data: [{type: 'Communication', id: communicationId,
+        meta: {artifactId, representation: 'invoice-pdf', offset: meta.offset, totalBytes: bytes.length},
+        relationships: {attachments: {data: [{type: 'Attachment', id: 'chunk'}]}}}]},
+      attachments: [{id: 'chunk', media_type: 'application/pdf', byte_count: chunk.length,
+        data: {base64: chunk.toString('base64url')}}]}
     },
   }
   const fetch = async (url, options) => {
@@ -46,16 +58,18 @@ function fixture() {
     assert.equal(options.cache, 'no-store')
     assert.equal(options.headers.authorization, 'Bearer buyer-session')
     requests.push({path: target.pathname, method: options.method, body: options.body})
-    if (target.pathname.endsWith('/file')) return new Response(bytes, {headers: {'content-type': 'application/pdf'}})
+    assert.ok(!target.pathname.endsWith('/file'), 'Registered reads cannot use the direct file route.')
     assert.equal(options.method, 'POST')
     assert.deepEqual(JSON.parse(options.body), {request: 'header.key.iv.ciphertext.tag'})
     if (target.pathname === submitPath) return new Response(null, {status: 202})
     assert.equal(target.pathname, replyPath)
-    return revoked ? Response.json({}, {status: 404}) : Response.json({response: 'reply.key.iv.ciphertext.tag'})
+    const offset = request.attachments[0].data.json.data[0].meta.offset
+    return (revoked || (offset !== undefined && offset === denyOffset)) ? Response.json({}, {status: 404}) : Response.json({response: 'reply.key.iv.ciphertext.tag'})
   }
   const options = {baseUrl, bearerCredential: async () => 'buyer-session', invoiceCommunication, fetch}
   return {options, requests, get sealed() {return request}, get sealCount() {return sealCount},
-    changeReply(value) {changes = value}, revoke() {revoked = true}}
+    changeReply(value) {changes = value}, revoke() {revoked = true},
+    denyAfter(value) {denyOffset = value}, damageFinalChunk() {corruptChunk = true}}
 }
 
 test('keeps the exact envelope for retries and binds a verified reply to the prepared Communication', async () => {
@@ -83,7 +97,7 @@ test('keeps the exact envelope for retries and binds a verified reply to the pre
   await assert.rejects(prepared.readReply(), {status: 404})
 })
 
-test('keeps the browser PDF route and uses the encrypted verification client before and after reading the original', async () => {
+test('keeps the browser PDF route and assembles the full original from encrypted Communications', async () => {
   const source = fixture()
   const selection = {kind: 'indexed', artifactId, invoiceReference: receipt.invoiceReference, issuerReference: receipt.issuerReference,
     manifestVersion, gatewayAccessToken: 'buyer-session'}
@@ -95,7 +109,17 @@ test('keeps the browser PDF route and uses the encrypted verification client bef
   assert.equal(response.status, 200)
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes)
   assert.deepEqual(source.requests.map(request => [request.method, request.path]), [
-    ['POST', submitPath], ['POST', replyPath], ['GET', '/v1/document-index/invoices/' + artifactId + '/file'],
-    ['POST', submitPath], ['POST', replyPath],
+    ['POST', submitPath], ['POST', replyPath], ['POST', submitPath], ['POST', replyPath],
   ])
+})
+
+test('rejects an original whose later chunk is withdrawn or changes the original digest', async () => {
+  const selection = {artifactId, manifestVersion, invoiceReference: receipt.invoiceReference,
+    issuerReference: receipt.issuerReference, representation: 'invoice-pdf'}
+  const withdrawn = fixture()
+  withdrawn.denyAfter(32 * 1024)
+  const damaged = fixture()
+  damaged.damageFinalChunk()
+  await assert.rejects(new AntifraudGatewayClient(withdrawn.options).readVerifiedIndexedInvoiceOriginal(selection), {status: 404})
+  await assert.rejects(new AntifraudGatewayClient(damaged.options).readVerifiedIndexedInvoiceOriginal(selection))
 })
