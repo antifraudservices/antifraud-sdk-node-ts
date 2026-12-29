@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-29
+
 - Discover verified PDF selections from a currently authorized recipient invoice index, retaining pagination and filtering each item by the portal document authority.
 
 - Serve a version-bound invoice balance view with settled amounts and no internal payer, adjudication or receipt references.
