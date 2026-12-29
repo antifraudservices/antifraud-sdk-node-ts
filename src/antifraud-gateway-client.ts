@@ -2,8 +2,9 @@ import {invoiceSettlementReceiptReference, parseInvoiceSettlement, parseRegister
 export type {InvoiceSettlement, InvoiceSettlementBalance, InvoiceSettlementSelection} from './invoice-settlement-response.js'
 import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
-import {correlateInvoiceCommunicationReply, documentSectionReadMessage, documentSectionOriginalMessage, invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage,
-  type RegisteredOperationResultField,
+import {correlateInvoiceCommunicationReply, documentSectionReadMessage, documentSectionOriginalMessage, documentSectionLinkMessage,
+  invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage,
+  type RegisteredOperationResultField, type SectionLinkCommand,
   maximumInvoiceCommunicationEnvelopeBytes, requireEncryptedInvoiceCommunication,
   readInvoiceOriginalChunk, invoiceCommunicationChunkSize, type InvoiceCommunicationRepresentation,
   type RegisteredInvoiceCommunication} from './invoice-verification-communication.js'
@@ -957,21 +958,38 @@ export class AntifraudGatewayClient {
     return entry
   }
 
-  async linkSectionDocument(section: string, command: Readonly<{
-    documentReference: string; classification: string; providerReference: string; providerDocumentReference: string
-  }>): Promise<SectionDocumentEntry> {
-    this.#requireSectionCompatibility()
+  async linkSectionDocument(section: string, command: SectionLinkCommand): Promise<SectionDocumentEntry> {
     requireSectionId(section)
     const {documentReference, classification, providerReference, providerDocumentReference} = command
     if (!documentIndexReference.test(documentReference) || !documentIndexReference.test(classification)
       || !documentProviderReference.test(providerReference) || !documentProviderReference.test(providerDocumentReference)) {
       throw new TypeError('Invalid document link.')
     }
-    const response = await this.#requestProtectedDocument(sectionPath + '/' + section + '/links', 'POST',
-      {documentReference, classification, providerReference, providerDocumentReference}, 'document sections')
-    const entry = parseSectionEntry(await readProtectedDocumentJson(response, 4096))
+    const selection = {documentReference, classification, providerReference, providerDocumentReference}
+    const entry = this.#registeredSectionReads
+      ? await this.#registerSectionLink(section, selection)
+      : parseSectionEntry(await readProtectedDocumentJson(await this.#requestProtectedDocument(
+        sectionPath + '/' + section + '/links', 'POST', selection, 'document sections'), 4096))
     if (entry.origin !== 'linked' || entry.documentReference !== documentReference || entry.classification !== classification) {
       throw new Error('The Gateway link receipt does not identify this document.')
+    }
+    return entry
+  }
+
+  async #registerSectionLink(section: string, selection: SectionLinkCommand): Promise<SectionDocumentEntry> {
+    const preview = await this.#prepareInvoiceCommunication(documentSectionLinkMessage(section, selection), 'preview')
+    await preview.submit()
+    const {artifactId, mediaType} = (await preview.readReply()).result
+    if (typeof artifactId !== 'string' || typeof mediaType !== 'string' || !documentMediaType.test(mediaType)) {
+      throw new Error('The linked original preview is unavailable.')
+    }
+    assertSha3_384EvidenceContentId(artifactId)
+    const registration = await this.#prepareInvoiceCommunication(
+      documentSectionLinkMessage(section, selection, artifactId), 'entry')
+    await registration.submit()
+    const entry = parseSectionEntry((await registration.readReply()).result)
+    if (entry.artifactId !== artifactId || entry.mediaType !== mediaType) {
+      throw new Error('The Gateway link receipt does not identify the previewed version.')
     }
     return entry
   }

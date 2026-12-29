@@ -44,9 +44,20 @@ export function documentSectionOriginalMessage(section: string, entryId: string,
     request: {method: 'GET', operation: 'read-document-section-original'}}, 'DocumentSection')
 }
 
+export type SectionLinkCommand = Readonly<{
+  documentReference: string; classification: string; providerReference: string; providerDocumentReference: string
+}>
+
+export function documentSectionLinkMessage(section: string, command: SectionLinkCommand, artifactId?: string) {
+  return invoiceMessage(section, {...command, ...(artifactId === undefined ? {} : {artifactId}),
+    request: artifactId === undefined
+      ? {method: 'GET', operation: 'preview-document-section-link'}
+      : {method: 'POST', operation: 'register-document-section-link'}}, 'DocumentSection')
+}
+
 function invoiceMessage(artifactId: string, meta: Readonly<{request: Readonly<{method: 'GET' | 'POST'; operation: string}>;
   manifestVersion?: string; grantId?: string; ublGrantId?: string; representation?: InvoiceCommunicationRepresentation;
-  offset?: number; cursor?: string; receiptReference?: string; entryId?: string; artifactId?: string}>,
+  offset?: number; cursor?: string; receiptReference?: string; entryId?: string; artifactId?: string}> & Partial<SectionLinkCommand>,
   type: 'DigitalDocument' | 'Invoice' | 'DocumentSection' = 'DigitalDocument') {
   const id = randomUUID()
   const communicationId = randomUUID()
@@ -81,7 +92,7 @@ function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
-export type RegisteredOperationResultField = 'receipt' | 'settlement' | 'recorded-settlement' | 'sections' | 'page' | 'original'
+export type RegisteredOperationResultField = 'receipt' | 'settlement' | 'recorded-settlement' | 'sections' | 'page' | 'original' | 'preview' | 'entry'
 
 export function correlateInvoiceCommunicationReply(payload: unknown, messageId: string, threadId: string,
   communicationId: string, resultField: RegisteredOperationResultField) {
