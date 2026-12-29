@@ -356,6 +356,17 @@ async function readProtectedDocumentJson(response: Response, limit: number): Pro
 
 type OriginalArtifact = Readonly<{mediaType: string; fileName: string; bytes: Uint8Array}>
 
+export type IndexedInvoiceOriginalSelection = Readonly<{
+  artifactId: string
+  issuerReference: string
+  invoiceReference: string
+  manifestVersion: string
+  representation: 'invoice-pdf' | 'invoice-ubl'
+}>
+
+const indexedInvoiceMediaType = {'invoice-pdf': 'application/pdf', 'invoice-ubl': 'application/xml'} as const
+const indexedInvoiceOriginalLimit = 2 * 1024 * 1024
+
 const disclosurePath = '/v1/document-disclosures'
 const disclosureIdentifier = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
 
@@ -979,6 +990,35 @@ export class AntifraudGatewayClient {
       throw new Error('Invalid Gateway fulfillment request page.')
     }
     return {entries: entries.map(parseFulfillmentRequestSummary), ...(nextCursor ? {nextCursor} : {})}
+  }
+
+  /** Read an original through the current authority of the authenticated index account. */
+  async readVerifiedIndexedInvoiceOriginal(selection: IndexedInvoiceOriginalSelection): Promise<OriginalArtifact> {
+    const {artifactId, issuerReference, invoiceReference, manifestVersion, representation} = selection
+    assertSha3_384EvidenceContentId(artifactId)
+    assertSha3_384EvidenceContentId(manifestVersion)
+    if (!isDisclosureReference(issuerReference) || !isDisclosureReference(invoiceReference)
+      || (representation !== 'invoice-pdf' && representation !== 'invoice-ubl')) {
+      throw new TypeError('A verified indexed invoice reference and representation are required.')
+    }
+    const path = '/v1/document-index/invoices/' + artifactId
+    const verify = async () => {
+      const response = await this.#requestProtectedDocument(path + '/verification', 'GET')
+      const proof = await readProtectedDocumentJson(response, 4096)
+      if (proof.status !== 'verified' || proof.artifactId !== artifactId || proof.issuerReference !== issuerReference
+        || proof.invoiceReference !== invoiceReference || proof.manifestVersion !== manifestVersion) {
+        throw new Error('The expected indexed invoice proof is unavailable.')
+      }
+    }
+    await verify()
+    const response = await this.#requestProtectedDocument(path + '/file', 'GET')
+    if (response.headers.get('content-type') !== indexedInvoiceMediaType[representation]) {
+      await response.body?.cancel().catch(() => undefined)
+      throw new Error('The indexed invoice original has an unexpected media type.')
+    }
+    const original = await readVerifiedArtifact(response, artifactId, indexedInvoiceOriginalLimit)
+    await verify()
+    return original
   }
 
   async readInvoiceSettlement(selection: InvoiceSettlementSelection) {

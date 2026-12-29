@@ -235,6 +235,15 @@ An accounting installation can use `readDisclosedCheckoutReceipt(pdfGrant,
 ublGrant)` to retrieve the separate original with its own credential. The
 Gateway checks both grants and the SDK checks the content identifier.
 
+A trusted healthcare portal can use `readVerifiedIndexedInvoiceOriginal`
+after resolving the authorized invoice version for the current subject.
+Pass the index owner's scoped credential and the selected issuer,
+invoice reference, signed manifest version and original identifier. The
+reader checks the original's media type and bytes and rechecks the current
+Gateway proof after fetching the file. The healthcare portal still
+rechecks its own subject binding before responding. A downstream FHIR Invoice
+projection can link to that evidence without repurposing its signature.
+
 `deliverSignedInvoicePair` combines exact PDF and UBL delivery with the seller's
 authorized Gateway issuance workflow. Configure the same approved invoice and
 recipient in the delivery binding and the Gateway issuance resolver. The

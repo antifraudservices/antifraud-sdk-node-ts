@@ -1,4 +1,4 @@
-// Flow contract: authenticate through the Node adapters and verify original confidential document bytes against the content identifier before delivering them to callers. A disclosure verification receipt is bound to the requested original and current recipient connection. The checkout receipt download binds two exact disclosure references and checks the received content identifier.
+// Flow contract: authenticate through the Node adapters and verify original confidential document bytes against the content identifier before delivering them to callers. A disclosure verification receipt is bound to the requested original and current recipient connection. The checkout receipt download binds two exact disclosure references and checks the received content identifier. An authorized owner gets an exact signed invoice original only while its issuer proof, version and index authority remain current.
 import assert from 'node:assert/strict'
 import {createHash, generateKeyPairSync, randomUUID, sign} from 'node:crypto'
 import test from 'node:test'
@@ -665,4 +665,48 @@ test('requests and verifies an exact checkout receipt using both disclosure iden
   body = Buffer.from('replaced')
   await assert.rejects(client.readDisclosedCheckoutReceipt(pdf, ubl), /content identifier|content id|digest/i)
   await assert.rejects(client.readDisclosedCheckoutReceipt(pdf, pdf), /distinct/)
+})
+
+test('returns the exact indexed invoice PDF only for the expected current issuer proof', async () => {
+  const bytes = Buffer.from('%PDF-1.4\nAuthorized clinic original\n%%EOF')
+  const id = value => buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').update(value).digest())
+  const binding = {artifactId: id(bytes), invoiceReference: 'clinic-invoice-1',
+    issuerReference: 'org:clinic', manifestVersion: id('signed manifest:1'), representation: 'invoice-pdf'}
+  const receipt = {status: 'verified', artifactId: binding.artifactId, invoiceReference: binding.invoiceReference,
+    issuerReference: binding.issuerReference, manifestVersion: binding.manifestVersion,
+    verifiedOriginals: 2, fulfillmentOriginals: 0}
+  const requested = []
+  let mode = 'valid'
+  const client = new AntifraudGatewayClient({baseUrl: 'https://gateway.example',
+    bearerCredential: async () => 'authorized-index-account',
+    fetch: async (url, init) => {
+      const path = new URL(url).pathname
+      requested.push(path)
+      assert.equal(init.headers.authorization, 'Bearer authorized-index-account')
+      assert.equal(init.redirect, 'error')
+      if (path.endsWith('/file')) {
+        if (mode === 'withdraw-during-read') mode = 'denied'
+        if (mode === 'replace-proof-during-read') mode = 'wrong-proof'
+        return new Response(mode === 'changed-bytes' ? Buffer.concat([bytes, Buffer.from('changed')]) : bytes,
+          {headers: {'content-type': mode === 'wrong-type' ? 'application/xml' : 'application/pdf',
+            'content-disposition': 'attachment; filename="clinic.pdf"'}})
+      }
+      if (mode === 'denied') return Response.json({}, {status: 404})
+      if (mode === 'wrong-proof') return Response.json({...receipt, manifestVersion: id('signed manifest:2')})
+      if (mode === 'wrong-issuer') return Response.json({...receipt, issuerReference: 'org:other'})
+      return Response.json(receipt)
+    },
+  })
+  const path = '/v1/document-index/invoices/' + binding.artifactId
+  const result = await client.readVerifiedIndexedInvoiceOriginal(binding)
+  assert.deepEqual(result, {mediaType: 'application/pdf', fileName: 'clinic.pdf', bytes})
+  assert.deepEqual(requested, [path + '/verification', path + '/file', path + '/verification'])
+  for (const invalid of ['wrong-issuer', 'wrong-proof', 'denied', 'changed-bytes', 'wrong-type',
+    'withdraw-during-read', 'replace-proof-during-read']) {
+    mode = invalid
+    await assert.rejects(client.readVerifiedIndexedInvoiceOriginal(binding), undefined, invalid)
+  }
+  const sent = requested.length
+  await assert.rejects(client.readVerifiedIndexedInvoiceOriginal({...binding, artifactId: '../foreign'}))
+  assert.equal(requested.length, sent)
 })
