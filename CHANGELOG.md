@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Allow a portal to pin the exact signed invoice version in a PDF attachment URL. Check the pin against the authorized original at both session checks.
+  A local HTTPS adapter followed the attachment from unsigned FHIR R4 and R5 collections to identical PDF bytes for the index holder and the admitted professional. The old link could not select a replacement manifest, and the relevant recipient lost access after disclosure or token revocation.
+
 - Preserve the adjudicated owner and insurer responsibilities and outstanding clinic payments in protected settlement reads and the shared portal route. Retain compatibility with Gateway responses that only provide balances.
   The packed SDK returned the exact allocation through a local HTTP portal adapter, Gateway `60ac9a9` and the Firestore emulator. A revoked Gateway token withheld the same settlement from the portal.
 

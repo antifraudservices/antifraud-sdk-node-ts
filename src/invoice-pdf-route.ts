@@ -1,4 +1,5 @@
 import {isDeepStrictEqual} from 'node:util'
+import {assertSha3_384EvidenceContentId} from 'antifraud-data-utils-ts'
 import {
   AntifraudGatewayClient, fulfillmentRequestShape, GatewayProtectedRequestError,
   type DisclosedInvoiceOriginalSelection, type IndexedInvoiceOriginalSelection,
@@ -12,7 +13,7 @@ export type AuthorizedInvoicePdfSelection = Readonly<{invoiceReference: string; 
 type Configuration = Readonly<{
   portalOrigin: string
   gatewayEndpoint: string
-  resolveSelection(cookie: string, invoiceReference: string): Promise<AuthorizedInvoicePdfSelection | undefined>
+  resolveSelection(cookie: string, invoiceReference: string, manifestVersion?: string): Promise<AuthorizedInvoicePdfSelection | undefined>
   allowLoopbackTest?: boolean
   fetch?: typeof fetch
 }>
@@ -40,13 +41,22 @@ export function createVerifiedInvoicePdfRoute(config: Configuration) {
     const cookie = request.headers.get('cookie')
     if (!cookie) return respond('Sign in to view the invoice.', 401)
     const reference = url.searchParams.get('invoice')
-    if (url.searchParams.size !== 1 || !reference || !fulfillmentRequestShape.test(reference)) {
+    const version = url.searchParams.get('version') ?? undefined
+    if (url.searchParams.size !== (version === undefined ? 1 : 2) || !reference || !fulfillmentRequestShape.test(reference)) {
       return respond('Invalid invoice reference.', 400)
+    }
+    if (version !== undefined) {
+      try {
+        assertSha3_384EvidenceContentId(version)
+      } catch {
+        return respond('Invalid invoice version.', 400)
+      }
     }
 
     try {
-      const selected = structuredClone(await config.resolveSelection(cookie, reference))
-      if (!selected?.gatewayAccessToken || selected.invoiceReference !== reference) return unavailable()
+      const selected = structuredClone(await config.resolveSelection(cookie, reference, version))
+      if (!selected?.gatewayAccessToken || selected.invoiceReference !== reference ||
+        (version !== undefined && selected.manifestVersion !== version)) return unavailable()
       const client = new AntifraudGatewayClient({
         baseUrl: gateway.origin, bearerCredential: async () => selected.gatewayAccessToken,
         allowLocalTestEndpoint: loopback, ...(config.fetch ? {fetch: config.fetch} : {}),
@@ -54,7 +64,7 @@ export function createVerifiedInvoicePdfRoute(config: Configuration) {
       const original = selected.kind === 'indexed'
         ? await client.readVerifiedIndexedInvoiceOriginal({...selected, representation: 'invoice-pdf'})
         : await client.readVerifiedDisclosedInvoiceOriginal({...selected, representation: 'invoice-pdf'})
-      if (!isDeepStrictEqual(await config.resolveSelection(cookie, reference), selected)) return unavailable()
+      if (!isDeepStrictEqual(await config.resolveSelection(cookie, reference, version), selected)) return unavailable()
       return new Response(new Uint8Array(original.bytes), {headers: {
         ...privateHeaders, 'content-type': 'application/pdf', 'content-disposition': 'attachment; filename="invoice.pdf"',
       }})
