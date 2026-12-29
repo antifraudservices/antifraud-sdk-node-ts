@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Deliver the exact issued PDF and UBL from a trusted source to an addressed invoice index using the existing DIDComm transport and retry-safe receipt identities.
+
 ## 0.6.0 - 2026-12-28
 
 - Forward A4 or US Letter through the authenticated agreement and education proof annex routes. Validate paper choices independently from source authorization.
