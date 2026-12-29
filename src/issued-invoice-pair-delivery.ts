@@ -7,17 +7,23 @@ import {invoiceClassification} from './invoice-upload.js'
 
 const pdfLimit = 2 * 1024 * 1024
 const ublLimit = 700 * 1024
+const checkoutReceiptLimit = 4096
 
-type IssuedInvoiceBinding = Readonly<{invoiceReference: string; pdfContentId: string; ublContentId: string}>
+type IssuedInvoiceBinding = Readonly<{
+  invoiceReference: string
+  pdfContentId: string
+  ublContentId: string
+  checkoutReceiptContentId?: string
+}>
 type IssuedInvoicePairOptions = Readonly<{
   binding: IssuedInvoiceBinding
   destination: TrustedDocumentDeliveryContext
-  readOriginals(binding: IssuedInvoiceBinding): Promise<Readonly<{pdf: Uint8Array; ubl: Uint8Array}> | undefined>
+  readOriginals(binding: IssuedInvoiceBinding): Promise<Readonly<{pdf: Uint8Array; ubl: Uint8Array; checkoutReceipt?: Uint8Array}> | undefined>
   bearerCredential(): Promise<string>
   fetch?: typeof globalThis.fetch
 }>
 
-/** File the two exact representations of an issued invoice through an approved recipient service. */
+/** File the exact invoice representations and an explicitly bound checkout receipt through an approved recipient service. */
 export async function deliverIssuedInvoicePair(options: IssuedInvoicePairOptions) {
   const {binding: suppliedBinding, destination: suppliedDestination} = options
   const binding = {...suppliedBinding}
@@ -33,12 +39,14 @@ export async function deliverIssuedInvoicePair(options: IssuedInvoicePairOptions
   const originals = await options.readOriginals(Object.freeze(binding))
   const pdf = exactOriginal(originals?.pdf, binding.pdfContentId, pdfLimit)
   const ubl = exactOriginal(originals?.ubl, binding.ublContentId, ublLimit)
+  const checkoutReceipt = binding.checkoutReceiptContentId === undefined ? undefined
+    : exactOriginal(originals?.checkoutReceipt, binding.checkoutReceiptContentId, checkoutReceiptLimit)
   if (!pdf.bytes.subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new TypeError('The exact issued PDF original is unavailable.')
   const deliveryKey = createHash('sha256').update(JSON.stringify([
     senderReference, recipientReference, binding.invoiceReference, binding.pdfContentId, binding.ublContentId,
   ])).digest('hex')
   const controller = createTrustedDocumentDeliveryController({
-    allowedMediaTypes: ['application/pdf', 'application/xml'], maxInlineBytes: pdfLimit,
+    allowedMediaTypes: ['application/pdf', 'application/xml', 'application/json'], maxInlineBytes: pdfLimit,
     bearerCredential: options.bearerCredential,
     resolveTrustedContext: async () => ({senderReference, recipientReference, serviceReference: endpoint.href}),
     // Ask the Gateway for current authorization and the authoritative receipt on every attempt.
@@ -47,12 +55,12 @@ export async function deliverIssuedInvoicePair(options: IssuedInvoicePairOptions
   })
   const manifest = {id: `urn:invoice:set:${deliveryKey}`, name: 'Issued invoice originals',
     additionalType: 'https://schema.org/DigitalDocument', version: '1'}
-  const deliver = (original: ReturnType<typeof exactOriginal>, kind: 'pdf' | 'ubl', mediaType: string) => {
+  const deliver = (original: ReturnType<typeof exactOriginal>, kind: 'pdf' | 'ubl' | 'payment-receipt', mediaType: string) => {
     const reference = `${deliveryKey}:${kind}`
     return controller.deliver({
       operationId: `urn:operation:${reference}`, messageId: `urn:message:${reference}`, manifest,
       document: {id: `urn:issued-invoice:${reference}`, name: `Issued invoice ${kind.toUpperCase()}`,
-        additionalType: invoiceClassification, version: '1'},
+        additionalType: kind === 'payment-receipt' ? manifest.additionalType : invoiceClassification, version: '1'},
       attachment: {kind: 'inline', bytes: original.bytes, mediaObject: {
         id: `urn:attachment:${reference}`, mediaType, contentSize: original.bytes.length,
         contentUrl: `urn:invoice:${original.contentId}`, digest: original.digest, digestAlgorithm: 'sha3-384',
@@ -62,7 +70,8 @@ export async function deliverIssuedInvoicePair(options: IssuedInvoicePairOptions
   }
   const pdfReceipt = await deliver(pdf, 'pdf', 'application/pdf')
   const ublReceipt = await deliver(ubl, 'ubl', 'application/xml')
-  return {pdf: pdfReceipt, ubl: ublReceipt}
+  if (!checkoutReceipt) return {pdf: pdfReceipt, ubl: ublReceipt}
+  return {pdf: pdfReceipt, ubl: ublReceipt, checkoutReceipt: await deliver(checkoutReceipt, 'payment-receipt', 'application/json')}
 }
 
 type InvoiceSigningIntent = Omit<InvoiceIssuanceReview, 'originals'>
