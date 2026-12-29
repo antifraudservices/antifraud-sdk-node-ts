@@ -1,6 +1,7 @@
 // Flow contract: the portal resolves its authenticated selection and displays only the exact authorized invoice settlement. A stale version, claimed authority, cross-site request or revoked session yields no receipt. A server worker can submit only a provider receipt reference and requires its verified readback.
 // New Gateways return a complete, internally consistent allocation. A legacy balance-only response remains readable without assuming either party's responsibility.
 // A portal balance view pins the version and exposes confirmed amounts without revealing internal receipt, payer or adjudication identifiers.
+// The client requests the exact signed version on the wire before the Gateway reads or records a receipt.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -41,7 +42,8 @@ test('reads exact settlement and records one opaque receipt reference over the s
   assert.deepEqual(await client.readInvoiceSettlement(selection), settlement)
   assert.deepEqual(await client.recordInvoiceSettlementReceipt(selection, receipt.receiptReference), settlement)
   for (const {input, init} of observed) {
-    assert.equal(input, gatewayEndpoint + '/v1/document-index/invoice-settlements/' + invoiceReference)
+    assert.equal(input, gatewayEndpoint + '/v1/document-index/invoice-settlements/' + invoiceReference
+      + '?' + new URLSearchParams({version: invoiceVersion}))
     assert.equal(init.redirect, 'error')
     assert.equal(init.headers.authorization, 'Bearer provider-scope-token')
   }
@@ -60,6 +62,10 @@ test('reads exact settlement and records one opaque receipt reference over the s
   }
   setResponse({...settlement, receipts: []})
   await assert.rejects(client.recordInvoiceSettlementReceipt(selection, receipt.receiptReference), /receipt.*missing/i)
+  const requestsBeforeVersionRejection = observed.length
+  setResponse(Response.json({error: 'Unsupported version query'}, {status: 400}))
+  await assert.rejects(client.recordInvoiceSettlementReceipt(selection, receipt.receiptReference), {status: 400})
+  assert.equal(observed.length, requestsBeforeVersionRejection + 1)
   setResponse(Response.json({error: 'provider private detail'}, {status: 404}))
   await assert.rejects(client.readInvoiceSettlement(selection), {message: 'Gateway invoice settlement failed with HTTP 404.'})
 })

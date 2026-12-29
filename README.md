@@ -280,8 +280,10 @@ settled receipt references for the exact invoice version selected by the host.
 A server worker with the separate recording capability can call
 `recordInvoiceSettlementReceipt` with an opaque provider receipt reference.
 The Gateway reads the amount, currency, participants and status from the
-authorized provider. The SDK checks the invoice version and exact receipt
-readback before returning to the caller.
+authorized provider. Both operations send the signed manifest content
+identifier as the `version` query parameter. Use a Gateway that supports
+versioned settlement requests. The SDK checks the returned invoice version
+and exact receipt before confirming the result to the caller.
 
 CH and document portals can compose `createInvoiceSettlementRoute` with a
 server-owned session and invoice resolver. The browser sends the invoice

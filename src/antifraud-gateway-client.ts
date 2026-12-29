@@ -1139,7 +1139,7 @@ export class AntifraudGatewayClient {
     }
     assertSha3_384EvidenceContentId(invoiceVersion)
     const response = await this.#requestProtectedDocument('/v1/document-index/invoice-settlements/' + invoiceReference,
-      command ? 'POST' : 'GET', command, 'invoice settlement')
+      command ? 'POST' : 'GET', command, 'invoice settlement', new URLSearchParams({version: invoiceVersion}))
     return parseInvoiceSettlement({invoiceReference, invoiceVersion}, await readProtectedDocumentJson(response, 256 * 1024))
   }
 
