@@ -1201,6 +1201,28 @@ export class AntifraudGatewayClient {
     return this.#parseIndexedInvoiceRepresentations(await readProtectedDocumentJson(response, 4096), artifactId, expectedVersion)
   }
 
+  /** Read a browser-safe proof summary from the registered index authority. */
+  async readRegisteredIndexedInvoiceSummary(artifactId: string) {
+    assertSha3_384EvidenceContentId(artifactId)
+    const prepared = await this.#prepareInvoiceCommunication(invoiceVerificationMessage(artifactId))
+    await prepared.submit()
+    const {receipt} = await prepared.readReply()
+    const {invoiceReference, issuerReference, manifestVersion, checkoutReceiptArtifactId} =
+      this.#parseIndexedInvoiceRepresentations(receipt, artifactId)
+    const {verifiedOriginals, fulfillmentOriginals, acceptedFulfillmentOriginals} = receipt
+    if (typeof verifiedOriginals !== 'number' || !Number.isInteger(verifiedOriginals) || verifiedOriginals < 2 || verifiedOriginals > 64
+      || typeof fulfillmentOriginals !== 'number' || !Number.isInteger(fulfillmentOriginals)
+      || fulfillmentOriginals < 0 || fulfillmentOriginals > verifiedOriginals - 2
+      || (acceptedFulfillmentOriginals !== undefined && (typeof acceptedFulfillmentOriginals !== 'number'
+        || !Number.isInteger(acceptedFulfillmentOriginals) || acceptedFulfillmentOriginals < 0
+        || acceptedFulfillmentOriginals > fulfillmentOriginals))) throw new Error('Invalid Gateway invoice evidence counts.')
+    return {status: 'verified' as const, artifactId, invoiceReference, issuerReference, manifestVersion,
+      verifiedOriginals, fulfillmentOriginals, verifiedOriginalAvailable: true as const,
+      ...(acceptedFulfillmentOriginals === undefined ? {} : {acceptedFulfillmentOriginals}),
+      ...(receipt.offlineExportAvailable === true ? {offlineExportAvailable: true as const} : {}),
+      ...(checkoutReceiptArtifactId ? {checkoutReceiptAvailable: true as const} : {})}
+  }
+
   #parseIndexedInvoiceRepresentations(proof: Record<string, unknown>, artifactId: string, expectedVersion?: string):
     VerifiedIndexedInvoiceRepresentations {
     const {invoiceReference, issuerReference, manifestVersion, invoiceOriginals, checkoutReceiptArtifactId} = proof

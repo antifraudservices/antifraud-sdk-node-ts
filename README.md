@@ -282,6 +282,11 @@ current enrollment. It owns device and Gateway key selection. The SDK
 binds the result to the exact thread, message, Communication and signed
 manifest version.
 
+The Antifraud portals use `serveRegisteredIndexedInvoiceRead` after their
+same-origin and session checks. It exchanges the proof and pinned download
+requests over registered Communications, rechecks the session before
+replying and returns only a minimal public summary or the exact file.
+
 For a registered index reader, omit the manifest version from
 `readVerifiedIndexedInvoiceRepresentations(artifactId)` to discover the
 current verified version over encrypted POST. Supply the returned version
