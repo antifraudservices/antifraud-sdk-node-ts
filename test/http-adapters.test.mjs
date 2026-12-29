@@ -1,8 +1,9 @@
-// Flow contract: authenticate through the Node adapters and verify original confidential document bytes against the content identifier before delivering them to callers. A disclosure verification receipt is bound to the requested original and current recipient connection.
+// Flow contract: authenticate through the Node adapters and verify original confidential document bytes against the content identifier before delivering them to callers. A disclosure verification receipt is bound to the requested original and current recipient connection. The checkout receipt download binds two exact disclosure references and checks the received content identifier.
 import assert from 'node:assert/strict'
 import {createHash, generateKeyPairSync, randomUUID, sign} from 'node:crypto'
 import test from 'node:test'
 import {exportJWK, generateKeyPair, SignJWT} from 'jose'
+import {buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
 import {toJwkThumbprintSha256Urn} from 'antifraud-data-utils-ts/jwk-thumbprints'
 
 import {
@@ -642,4 +643,26 @@ test('reads only a proof receipt for the requested disclosure and exact invoice 
   }
   status = 404
   await assert.rejects(sdk.checkDisclosedInvoiceProof(entry), {status})
+})
+
+test('requests and verifies an exact checkout receipt using both disclosure identifiers', async () => {
+  const pdf = '1b344e46-e26c-4154-b572-1eb5282dc51d'
+  const ubl = '1f139272-559c-48a0-869b-a9e68cd1b609'
+  const bytes = Buffer.from('{"invoiceReference":"invoice-a"}\n')
+  const artifactId = buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').update(bytes).digest())
+  let body = bytes
+  const client = new AntifraudGatewayClient({
+    baseUrl: 'https://gateway.example.test',
+    bearerCredential: async () => 'test-accounting-token',
+    fetch: async (input, init) => {
+      assert.equal(String(input), `https://gateway.example.test/v1/document-disclosures/${pdf}/checkout-receipt?ubl=${ubl}`)
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer test-accounting-token')
+      return new Response(body, {headers: {'content-type': 'application/json', 'x-antifraud-content-id': artifactId}})
+    },
+  })
+  const original = await client.readDisclosedCheckoutReceipt(pdf, ubl)
+  assert.deepEqual(Buffer.from(original.bytes), bytes)
+  body = Buffer.from('replaced')
+  await assert.rejects(client.readDisclosedCheckoutReceipt(pdf, ubl), /content identifier|content id|digest/i)
+  await assert.rejects(client.readDisclosedCheckoutReceipt(pdf, pdf), /distinct/)
 })

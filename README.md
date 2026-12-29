@@ -231,6 +231,9 @@ the authenticated original source to deliver the separate sandbox payment
 evidence. The two invoice originals are delivered first; all three content
 identifiers are checked before sending. The issuer's invoice proof continues
 to bind its declared invoice originals and manifest.
+An accounting installation can use `readDisclosedCheckoutReceipt(pdfGrant,
+ublGrant)` to retrieve the separate original with its own credential. The
+Gateway checks both grants and the SDK checks the content identifier.
 
 `deliverSignedInvoicePair` combines exact PDF and UBL delivery with the seller's
 authorized Gateway issuance workflow. Configure the same approved invoice and
