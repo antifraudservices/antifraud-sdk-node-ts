@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recover exact section originals from correlated registered DIDComm attachments and verify the complete content digest before releasing a download.
+
 - Read the document section catalog and pages through the shared BFF and the registered encrypted Communication exchange, with no Gateway GET fallback for those reads.
 
 ## 0.11.0 - 2026-12-29

@@ -1,4 +1,5 @@
 // Flow contract: the same-origin portal preserves approved catalog labels, reports validated upload refusals, files and lists governed originals through the authenticated SDK, then releases only bytes matching the selected version. The session owns provider choices and the browser cannot supply organization authority.
+// Registered original downloads reassemble correlated DIDComm attachments and withhold every byte on later denial or digest mismatch.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -79,6 +80,70 @@ test('a registered section BFF uses only encrypted POST for reads and refuses mi
     headers: {cookie: 'session=holder', origin: portal},
   }))).status, 503)
   assert.deepEqual(requests, Array.from({length: 4}, () => [path, path + '/_result']).flat())
+})
+
+test('only releases the complete exact section original after reading encrypted attachments', async () => {
+  const original = Buffer.concat([pdf, Buffer.alloc(40000, 42)])
+  const selectedId = buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').update(original).digest())
+  const selectedEntry = createHash('sha256').update(JSON.stringify([documentReference, selectedId])).digest('hex')
+  const path = '/v1/didcomm/communications'
+  const offsets = []
+  let message
+  let revokeLater = false
+  let corruptLater = false
+  const handler = sdk.createDocumentSectionRoute({
+    portalOrigin: portal, gatewayEndpoint: gateway, resolveSession: async () => ({gatewayAccessToken: 'section-reader'}),
+    resolveSectionCommunication: async () => ({
+      async seal(request) {message = request; return 'header.key.iv.ciphertext.tag'},
+      async openVerifiedReply() {
+        const communicationId = message.body.data[0].id
+        const {meta: {offset}} = message.attachments[0].data.json.data[0]
+        const bytes = Buffer.from(original.subarray(offset, offset + 32768))
+        if (corruptLater && offset) bytes[0] ^= 1
+        return {inReplyTo: message.id, threadId: message.thid,
+          results: [{communicationId, original: {section: 'agreements', entryId: selectedEntry, artifactId: selectedId,
+            mediaType: 'application/pdf', fileName: 'Agreement.pdf'}}],
+          body: {data: [{type: 'Communication', id: communicationId,
+            meta: {artifactId: selectedId, representation: 'section-original', offset, totalBytes: original.length},
+            relationships: {attachments: {data: [{type: 'Attachment', id: 'chunk'}]}}}]},
+          attachments: [{id: 'chunk', media_type: 'application/pdf', byte_count: bytes.length,
+            data: {base64: bytes.toString('base64url')}}],
+        }
+      },
+    }),
+    fetch: async (input, init) => {
+      const url = new URL(input)
+      assert.equal(init.method, 'POST')
+      assert.equal(url.search, '')
+      const [operation] = message.attachments[0].data.json.data
+      const {offset} = operation.meta
+      assert.deepEqual(operation, {type: 'DocumentSection', id: 'agreements', meta: {
+        request: {method: 'GET', operation: 'read-document-section-original'}, offset, entryId: selectedEntry, artifactId: selectedId,
+      }})
+      if (url.pathname === path) {
+        offsets.push(offset)
+        return new Response(null, {status: 202})
+      }
+      assert.equal(url.pathname, path + '/_result')
+      return revokeLater && offset ? Response.json({}, {status: 404}) : Response.json({response: 'reply.key.iv.ciphertext.tag'})
+    },
+  })
+  const get = () => handler(new Request(api + '?section=agreements&entry=' + selectedEntry + '&version=' + selectedId,
+    {headers: {cookie: 'session=holder', 'sec-fetch-site': 'same-origin'}}))
+  const opened = await get()
+  assert.equal(opened.status, 200)
+  assert.equal(opened.headers.get('content-disposition'), 'attachment; filename="Agreement.pdf"')
+  assert.deepEqual(Buffer.from(await opened.arrayBuffer()), original)
+  assert.deepEqual(offsets, [0, 32768])
+  revokeLater = true
+  const denied = await get()
+  assert.equal(denied.status, 404)
+  assert.equal(denied.headers.has('content-disposition'), false)
+  revokeLater = false
+  corruptLater = true
+  const changed = await get()
+  assert.equal(changed.status, 502)
+  assert.equal(changed.headers.has('content-disposition'), false)
 })
 
 test('serves the catalog, an exact upload and link, and a digest-verified private download', async () => {
