@@ -7,7 +7,8 @@ import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
 import {buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
-import {AntifraudGatewayClient, createVerifiedInvoicePdfRoute} from '../dist/index.js'
+import * as sdk from '../dist/index.js'
+const {AntifraudGatewayClient, createVerifiedInvoicePdfRoute} = sdk
 
 const id = value => buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').update(value).digest())
 const bytes = Buffer.from('%PDF-1.4\n' + 'synthetic invoice '.repeat(1900) + '\n%%EOF')
@@ -17,7 +18,7 @@ const ublArtifactId = id('invoice XML')
 const baseUrl = 'https://gateway.example.invalid'
 const submitPath = '/v1/didcomm/communications'
 const replyPath = submitPath + '/_result'
-const receipt = {status: 'verified', artifactId, manifestVersion, invoiceReference: 'invoice:1', issuerReference: 'org:clinic',
+const receipt = {status: 'verified', artifactId, manifestVersion, verifiedOriginals: 2, fulfillmentOriginals: 0, invoiceReference: 'invoice:1', issuerReference: 'org:clinic',
   invoiceOriginals: {pdfArtifactId: artifactId, ublArtifactId}}
 const expected = {manifestVersion, invoiceReference: receipt.invoiceReference, issuerReference: receipt.issuerReference,
   pdfArtifactId: artifactId, ublArtifactId}
@@ -106,6 +107,32 @@ test('discovers the current proof over registered encrypted POST when the exact 
   assert.equal(source.sealCount, 1)
   source.revoke()
   await assert.rejects(client.readVerifiedIndexedInvoiceRepresentations(artifactId), {status: 404})
+})
+
+test('returns a minimal proof and pinned original to the portal using only the registered transport', async () => {
+  const source = fixture()
+  let active = true
+  const session = {gatewayAccessToken: 'buyer-session'}
+  const query = params => sdk.serveRegisteredIndexedInvoiceRead(new URLSearchParams(params), {
+    gatewayEndpoint: baseUrl, session, refreshSession: async () => active ? session : undefined,
+    resolveInvoiceCommunication: async () => source.options.invoiceCommunication, fetch: source.options.fetch,
+  })
+  const checkoutReceiptArtifactId = id('checkout receipt')
+  source.changeReply({results: [{receipt: {...receipt, checkoutReceiptArtifactId}, get communicationId() {return source.sealed.body.data[0].id}}]})
+  const proof = await query({verifyFor: artifactId})
+  assert.equal(proof.status, 200)
+  assert.deepEqual(await proof.json(), {status: 'verified', artifactId, manifestVersion, invoiceReference: receipt.invoiceReference,
+    issuerReference: receipt.issuerReference, verifiedOriginals: 2, fulfillmentOriginals: 0, checkoutReceiptAvailable: true,
+    verifiedOriginalAvailable: true})
+  source.changeReply({})
+  const file = await query({verifiedOriginalFor: artifactId, version: manifestVersion})
+  assert.equal(file.status, 200)
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), bytes)
+  assert.equal(file.headers.get('content-disposition'), 'attachment; filename="invoice.pdf"')
+  assert.equal((await query({verifiedOriginalFor: artifactId, version: id('stale')})).status, 404)
+  active = false
+  assert.equal((await query({verifyFor: artifactId})).status, 404)
+  assert.ok(source.requests.every(({method}) => method === 'POST'))
 })
 
 test('keeps the browser PDF route and assembles the full original from encrypted Communications', async () => {
