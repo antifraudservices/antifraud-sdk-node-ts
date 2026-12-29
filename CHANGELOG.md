@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.12.0 - 2026-12-29
+
 - List indexed PDF and XML invoices through registered encrypted Communications when the SDK has registered custody.
 
 - Confirm invoice upload from the exact Gateway POST readback without a second request when the Gateway supplies it.
