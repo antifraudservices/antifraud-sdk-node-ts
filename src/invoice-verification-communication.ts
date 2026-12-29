@@ -25,13 +25,16 @@ export function invoiceDisclosureDiscoveryMessage(cursor?: string) {
     request: {method: 'GET', operation: 'discover-disclosed-invoices'}})
 }
 
-export function invoiceSettlementMessage(invoiceReference: string, manifestVersion: string) {
-  return invoiceMessage(invoiceReference, {manifestVersion, request: {method: 'GET', operation: 'read-invoice-settlement'}}, 'Invoice')
+export function invoiceSettlementMessage(invoiceReference: string, manifestVersion: string, receiptReference?: string) {
+  const metadata = receiptReference === undefined
+    ? {manifestVersion, request: {method: 'GET', operation: 'read-invoice-settlement'} as const}
+    : {manifestVersion, receiptReference, request: {method: 'POST', operation: 'record-invoice-settlement-receipt'} as const}
+  return invoiceMessage(invoiceReference, metadata, 'Invoice')
 }
 
-function invoiceMessage(artifactId: string, meta: Readonly<{request: Readonly<{method: 'GET'; operation: string}>;
+function invoiceMessage(artifactId: string, meta: Readonly<{request: Readonly<{method: 'GET' | 'POST'; operation: string}>;
   manifestVersion?: string; grantId?: string; ublGrantId?: string; representation?: InvoiceCommunicationRepresentation;
-  offset?: number; cursor?: string}>, type: 'DigitalDocument' | 'Invoice' = 'DigitalDocument') {
+  offset?: number; cursor?: string; receiptReference?: string}>, type: 'DigitalDocument' | 'Invoice' = 'DigitalDocument') {
   const id = randomUUID()
   const communicationId = randomUUID()
   const attachmentId = randomUUID()
@@ -66,13 +69,14 @@ function object(value: unknown): value is Record<string, unknown> {
 }
 
 export function correlateInvoiceCommunicationReply(payload: unknown, messageId: string, threadId: string,
-  communicationId: string, resultField: 'receipt' | 'settlement') {
+  communicationId: string, resultField: 'receipt' | 'settlement' | 'recorded-settlement') {
   if (object(payload) && payload.inReplyTo === messageId && payload.threadId === threadId
     && Array.isArray(payload.results) && payload.results.length === 1) {
     const [result] = payload.results
     if (object(result) && result.communicationId === communicationId) {
-      const value = result[resultField]
-      if (object(value)) return value
+      const recording = resultField === 'recorded-settlement'
+      const value = result[recording ? 'settlement' : resultField]
+      if (object(value) && (!recording || result.receiptRecorded === true)) return value
     }
   }
   throw new Error('The expected invoice verification reply is unavailable.')

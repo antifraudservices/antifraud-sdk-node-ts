@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prepare registered settlement receipt recording and verify the correlated durable acknowledgment through encrypted Communications.
+
 ## 0.10.0 - 2026-12-29
 
 - Read exact invoice settlement amounts through registered encrypted Communications and reuse that transport in the versioned balance BFF.
