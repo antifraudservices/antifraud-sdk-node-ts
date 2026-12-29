@@ -226,6 +226,17 @@ only opaque continuity. PDF, spreadsheet, Word, image, video and other allowed
 media types share this contract. No FHIR resource or `DocumentReference`
 belongs in Antifraud.
 
+`deliverSignedInvoicePair` combines exact PDF and UBL delivery with the seller's
+authorized Gateway issuance workflow. Configure the same approved invoice and
+recipient in the delivery binding and the Gateway issuance resolver. The
+worker waits for both delivery receipts before requesting the signing review
+and checks the review against the expected issuer and both content identifiers.
+Keep the exact detached proof in durable seller custody, keyed by the review
+request, manifest version and enrolled key. Its retrieval and signing must
+be atomic for concurrent workers. Use the same proof when registration
+committed but its response was lost. The result contains delivery and proof
+receipts. A payment provider receipt has its own reference and lifecycle.
+
 ## Managed wallet and local user presence
 
 [Signing as a registered organization controller](docs/CONTROLLER_SIGNING_CUSTODY.md)
