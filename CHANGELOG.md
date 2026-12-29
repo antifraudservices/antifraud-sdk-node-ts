@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Discover the current signed manifest for an exact indexed invoice original over registered encrypted Communications. Keep original downloads bound to an explicit signed version.
+
 ## 0.8.0 - 2026-12-29
 
 - Use registered Communications for installation-scoped disclosure discovery, signed invoice proof and exact original or paired checkout receipt retrieval. Reuse the delegated PDF route for configured professional access.

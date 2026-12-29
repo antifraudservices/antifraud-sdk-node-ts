@@ -1,5 +1,5 @@
 // Flow contract: a registered invoice client prepares one exact-version Communication and reuses
-// its sealed bytes for retries and reply retrieval. Accept only the checked reply for the same
+// its sealed bytes for retries and reply retrieval. Discover the current proof over the same transport. Accept only the checked reply for the same
 // message, thread, Communication and invoice. A trusted BFF retrieves the complete PDF through
 // encrypted chunks, withholds partial bytes, and never uses a Gateway file GET. A delegated BFF
 // selects the live grant rather than borrowing the index holder session.
@@ -76,8 +76,6 @@ function fixture() {
 test('keeps the exact envelope for retries and binds a verified reply to the prepared Communication', async () => {
   const source = fixture()
   const client = new AntifraudGatewayClient(source.options)
-  await assert.rejects(client.readVerifiedIndexedInvoiceRepresentations(artifactId), /manifest version/u)
-  assert.equal(source.requests.length, 0)
   const prepared = await client.prepareIndexedInvoiceVerification(artifactId, manifestVersion)
   assert.deepEqual(source.sealed.attachments[0].data.json.data, [{type: 'DigitalDocument', id: artifactId,
     meta: {manifestVersion, request: {method: 'GET', operation: 'verify-invoice'}}}])
@@ -96,6 +94,18 @@ test('keeps the exact envelope for retries and binds a verified reply to the pre
   }
   source.revoke()
   await assert.rejects(prepared.readReply(), {status: 404})
+})
+
+test('discovers the current proof over registered encrypted POST when the exact version is unknown', async () => {
+  const source = fixture()
+  const client = new AntifraudGatewayClient(source.options)
+  assert.deepEqual(await client.readVerifiedIndexedInvoiceRepresentations(artifactId), expected)
+  assert.deepEqual(source.sealed.attachments[0].data.json.data, [{type: 'DigitalDocument', id: artifactId,
+    meta: {request: {method: 'GET', operation: 'verify-invoice'}}}])
+  assert.deepEqual(source.requests.map(({path, method}) => [method, path]), [['POST', submitPath], ['POST', replyPath]])
+  assert.equal(source.sealCount, 1)
+  source.revoke()
+  await assert.rejects(client.readVerifiedIndexedInvoiceRepresentations(artifactId), {status: 404})
 })
 
 test('keeps the browser PDF route and assembles the full original from encrypted Communications', async () => {

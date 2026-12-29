@@ -282,6 +282,11 @@ current enrollment. It owns device and Gateway key selection. The SDK
 binds the result to the exact thread, message, Communication and signed
 manifest version.
 
+For a registered index reader, omit the manifest version from
+`readVerifiedIndexedInvoiceRepresentations(artifactId)` to discover the
+current verified version over encrypted POST. Supply the returned version
+when requesting original bytes.
+
 Call `prepareIndexedInvoiceVerification(artifactId, manifestVersion)` to
 retain a prepared request. Call `submit()` for acknowledgment and
 `readReply()` for the protected result. Retrying either method on the same
