@@ -2,7 +2,7 @@
 // its sealed bytes for retries and reply retrieval. Discover the current proof over the same transport. Accept only the checked reply for the same
 // message, thread, Communication and invoice. A trusted BFF retrieves the complete PDF through
 // encrypted chunks, withholds partial bytes, and never uses a Gateway file GET. A delegated BFF
-// selects the live grant rather than borrowing the index holder session.
+// selects the live grant rather than borrowing the index holder session. An index page requires the same current portal session before and after the exchange.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -133,6 +133,38 @@ test('returns a minimal proof and pinned original to the portal using only the r
   active = false
   assert.equal((await query({verifyFor: artifactId})).status, 404)
   assert.ok(source.requests.every(({method}) => method === 'POST'))
+})
+
+test('returns a registered invoice page only while the portal session remains current', async () => {
+  const source = fixture()
+  const session = {gatewayAccessToken: 'buyer-session'}
+  const entries = [{artifactId, classification: 'https://schema.org/Invoice', origin: 'linked',
+    mediaType: 'application/pdf', indexedAt: '2026-12-29T00:00:00.000Z'}]
+  const page = {entries, nextCursor: 'next-page'}
+  source.changeReply({results: [{page, get communicationId() {return source.sealed.body.data[0].id}}]})
+  let active = true
+  let withdrawOnReply = false
+  const config = {gatewayEndpoint: baseUrl, session, refreshSession: async () => active ? session : undefined,
+    resolveInvoiceCommunication: async () => ({
+      ...source.options.invoiceCommunication,
+      async openVerifiedReply(ciphertext) {
+        if (withdrawOnReply) active = false
+        return source.options.invoiceCommunication.openVerifiedReply(ciphertext)
+      },
+    }), fetch: source.options.fetch}
+  const read = query => sdk.serveRegisteredIndexedInvoiceRead(new URLSearchParams(query), config)
+  assert.equal((await read('cursor=1&cursor=2')).status, 400)
+  assert.equal(source.requests.length, 0)
+  const response = await read('cursor=prior-page')
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('cache-control'), 'private, no-store')
+  assert.deepEqual(await response.json(), page)
+  withdrawOnReply = true
+  const denied = await read('')
+  assert.equal(denied.status, 404)
+  assert.doesNotMatch(await denied.text(), /next-page/u)
+  assert.deepEqual(source.requests.map(({method, path}) => [method, path]),
+    [['POST', submitPath], ['POST', replyPath], ['POST', submitPath], ['POST', replyPath]])
 })
 
 test('keeps the browser PDF route and assembles the full original from encrypted Communications', async () => {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- List indexed PDF and XML invoices through registered encrypted Communications when the SDK has registered custody.
+
 - Confirm invoice upload from the exact Gateway POST readback without a second request when the Gateway supplies it.
 
 - File exact browser uploads through the registered section BFF and verify the correlated Gateway receipt without a direct route fallback.

@@ -3,7 +3,7 @@ export type {InvoiceSettlement, InvoiceSettlementBalance, InvoiceSettlementSelec
 import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
 import {correlateInvoiceCommunicationReply, documentSectionReadMessage, documentSectionOriginalMessage, documentSectionLinkMessage, documentSectionUploadMessage,
-  invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage,
+  invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage,
   type RegisteredOperationResultField, type SectionLinkCommand, type RegisteredCommunicationMessage,
   maximumInvoiceCommunicationEnvelopeBytes, maximumSectionUploadCommunicationEnvelopeBytes, requireEncryptedInvoiceCommunication,
   readInvoiceOriginalChunk, invoiceCommunicationChunkSize, type InvoiceCommunicationRepresentation,
@@ -1170,25 +1170,45 @@ export class AntifraudGatewayClient {
   async listIndexedInvoicePdfCandidates(cursor?: string): Promise<Readonly<{
     entries: readonly Readonly<{artifactId: string; indexedAt: string}>[]; nextCursor?: string
   }>> {
+    const {entries, nextCursor} = await this.listIndexedInvoices(cursor)
+    return {entries: entries.filter(entry => entry.mediaType === 'application/pdf')
+      .map(({artifactId, indexedAt}) => ({artifactId, indexedAt})), ...(nextCursor ? {nextCursor} : {})}
+  }
+
+  async listIndexedInvoices(cursor?: string): Promise<Readonly<{
+    entries: readonly Readonly<{artifactId: string; indexedAt: string; classification: 'https://schema.org/Invoice';
+      origin: 'uploaded' | 'linked'; mediaType: 'application/pdf' | 'application/xml' | 'text/xml'}>[];
+    nextCursor?: string
+  }>> {
     if (cursor !== undefined && !invoiceIndexCursorShape.test(cursor)) throw new TypeError('Invalid invoice index cursor.')
-    const query = cursor ? new URLSearchParams({cursor}) : undefined
-    const response = await this.#requestProtectedDocument('/v1/document-index/invoices', 'GET', undefined, 'document disclosure', query)
-    const {entries, nextCursor} = await readProtectedDocumentJson(response, 32 * 1024)
+    let page: Record<string, unknown>
+    if (this.#invoiceCommunication) {
+      const ready = await this.#prepareInvoiceCommunication(invoiceIndexPageMessage(cursor), 'page')
+      await ready.submit()
+      page = (await ready.readReply()).result
+    } else {
+      const query = cursor ? new URLSearchParams({cursor}) : undefined
+      const response = await this.#requestProtectedDocument('/v1/document-index/invoices', 'GET', undefined, 'document disclosure', query)
+      page = await readProtectedDocumentJson(response, 32 * 1024)
+    }
+    const {entries, nextCursor} = page
     if (!Array.isArray(entries) || entries.length > 25
       || (nextCursor !== undefined && (typeof nextCursor !== 'string' || !invoiceIndexCursorShape.test(nextCursor)))) {
       throw new Error('Invalid Gateway invoice index page.')
     }
-    const pdfs = entries.flatMap(entry => {
-      if (!entry || typeof entry !== 'object' || entry.classification !== 'https://schema.org/Invoice'
-        || typeof entry.artifactId !== 'string' || typeof entry.indexedAt !== 'string'
-        || !Number.isFinite(Date.parse(entry.indexedAt))
-        || !['application/pdf', 'application/xml', 'text/xml'].includes(entry.mediaType)) {
+    const indexed = entries.map(entry => {
+      if (!entry || typeof entry !== 'object') throw new Error('Invalid Gateway invoice index entry.')
+      const {artifactId, indexedAt, classification, origin, mediaType}: Record<string, unknown> = entry
+      if (classification !== 'https://schema.org/Invoice'
+        || typeof artifactId !== 'string' || typeof indexedAt !== 'string' || !Number.isFinite(Date.parse(indexedAt))
+        || (origin !== 'uploaded' && origin !== 'linked')
+        || (mediaType !== 'application/pdf' && mediaType !== 'application/xml' && mediaType !== 'text/xml')) {
         throw new Error('Invalid Gateway invoice index entry.')
       }
-      assertSha3_384EvidenceContentId(entry.artifactId)
-      return entry.mediaType === 'application/pdf' ? [{artifactId: entry.artifactId, indexedAt: entry.indexedAt}] : []
+      assertSha3_384EvidenceContentId(artifactId)
+      return {artifactId, indexedAt, classification, origin, mediaType} as const
     })
-    return {entries: pdfs, ...(nextCursor ? {nextCursor} : {})}
+    return {entries: indexed, ...(nextCursor ? {nextCursor} : {})}
   }
 
   async readIndexedInvoicePdfProof(artifactId: string, expectedVersion?: string): Promise<Readonly<{

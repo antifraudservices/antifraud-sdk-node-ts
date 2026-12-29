@@ -1,5 +1,5 @@
 import {assertSha3_384EvidenceContentId} from 'antifraud-data-utils-ts'
-import {AntifraudGatewayClient, GatewayProtectedRequestError, type RegisteredInvoiceCommunication} from './antifraud-gateway-client.js'
+import {AntifraudGatewayClient, GatewayProtectedRequestError, invoiceIndexCursorShape, type RegisteredInvoiceCommunication} from './antifraud-gateway-client.js'
 
 type Session = Readonly<{gatewayAccessToken: string}>
 type Configuration = Readonly<{
@@ -16,18 +16,25 @@ const unavailable = () => Response.json({error: 'The verified invoice is unavail
 
 /** Serve a registered read after the portal has authenticated the same-origin request. */
 export async function serveRegisteredIndexedInvoiceRead(query: URLSearchParams, config: Configuration): Promise<Response> {
+  const cursor = query.get('cursor')
+  const listPage = query.size === 0 || (query.size === 1 && cursor !== null)
+  if (listPage && cursor !== null && !invoiceIndexCursorShape.test(cursor)) {
+    return Response.json({error: 'Invalid invoice page.'}, {status: 400, headers})
+  }
   const selector = ['verifyFor', 'verifiedOriginalFor', 'checkoutReceiptFor'].find(name => query.has(name))
-  const artifactId = selector && query.get(selector)
+  const artifactId = selector ? query.get(selector) ?? '' : ''
   const version = query.get('version')
   const proofOnly = selector === 'verifyFor'
-  try {
-    if (!artifactId || query.size !== (proofOnly ? 1 : 2) || (proofOnly ? version !== null : !version)) {
-      throw new TypeError('The invoice query is invalid.')
+  if (!listPage) {
+    try {
+      if (!artifactId || query.size !== (proofOnly ? 1 : 2) || (proofOnly ? version !== null : !version)) {
+        throw new TypeError('The invoice query is invalid.')
+      }
+      assertSha3_384EvidenceContentId(artifactId)
+      if (version) assertSha3_384EvidenceContentId(version)
+    } catch {
+      return Response.json({error: 'Invalid invoice reference or version.'}, {status: 400, headers})
     }
-    assertSha3_384EvidenceContentId(artifactId)
-    if (version) assertSha3_384EvidenceContentId(version)
-  } catch {
-    return Response.json({error: 'Invalid invoice reference or version.'}, {status: 400, headers})
   }
 
   const token = config.session.gatewayAccessToken
@@ -37,6 +44,10 @@ export async function serveRegisteredIndexedInvoiceRead(query: URLSearchParams, 
     if (!invoiceCommunication || !await isCurrent()) return unavailable()
     const client = new AntifraudGatewayClient({baseUrl: config.gatewayEndpoint, bearerCredential: async () => token,
       invoiceCommunication, allowLocalTestEndpoint: config.allowLoopbackTest === true, ...(config.fetch ? {fetch: config.fetch} : {})})
+    if (listPage) {
+      const page = await client.listIndexedInvoices(cursor ?? undefined)
+      return await isCurrent() ? Response.json(page, {headers}) : unavailable()
+    }
     if (proofOnly) {
       const proof = await client.readRegisteredIndexedInvoiceSummary(artifactId)
       return await isCurrent() ? Response.json(proof, {headers}) : unavailable()

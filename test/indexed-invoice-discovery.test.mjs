@@ -90,3 +90,38 @@ test('withholds all entries for revoked sessions and rejects invalid upstream pr
   assert.equal(denied.status, 404)
   assert.doesNotMatch(await denied.text(), /invoice:clinic-1|next-page/)
 })
+
+test('lists invoice candidates with correlated encrypted POSTs when custody is registered', async t => {
+  let message
+  const calls = []
+  const ciphertext = 'header.key.iv.ciphertext.tag'
+  const entries = [valid, xml].map(artifactId => ({
+    artifactId, indexedAt, mediaType: artifactId === xml ? 'application/xml' : 'application/pdf',
+    origin: 'uploaded', classification: 'https://schema.org/Invoice',
+  }))
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    calls.push(new URL(input).pathname)
+    assert.equal(init.method, 'POST')
+    assert.deepEqual(JSON.parse(init.body), {request: ciphertext})
+    return calls.length % 2 === 1 ? new Response(null, {status: 202}) : Response.json({response: ciphertext})
+  })
+  const client = new sdk.AntifraudGatewayClient({
+    baseUrl: gatewayEndpoint, bearerCredential: () => 'current-gateway-token',
+    invoiceCommunication: {
+      async seal(payload) { message = payload; return ciphertext },
+      async openVerifiedReply(reply) {
+        assert.equal(reply, ciphertext)
+        return {inReplyTo: message.id, threadId: message.thid,
+          results: [{communicationId: message.body.data[0].id, page: {entries, nextCursor: 'next-page'}}]}
+      },
+    },
+  })
+  assert.deepEqual(await client.listIndexedInvoicePdfCandidates('prior-page'),
+    {entries: [{artifactId: valid, indexedAt}], nextCursor: 'next-page'})
+  assert.deepEqual(message.attachments[0].data.json.data, [{type: 'InvoiceIndex', id: 'invoices',
+    meta: {cursor: 'prior-page', request: {method: 'GET', operation: 'list-indexed-invoices'}}}])
+  const exchange = ['/v1/didcomm/communications', '/v1/didcomm/communications/_result']
+  assert.deepEqual(calls, exchange)
+  assert.deepEqual(await client.listIndexedInvoices(), {entries, nextCursor: 'next-page'})
+  assert.deepEqual(calls, [...exchange, ...exchange])
+})

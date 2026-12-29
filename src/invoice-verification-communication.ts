@@ -22,6 +22,11 @@ export function invoiceDisclosureMessage(artifactId: string, grantId: string, ma
     request: {method: 'GET', operation: chunk ? 'read-disclosed-invoice-chunk' : 'verify-disclosed-invoice'}})
 }
 
+export function invoiceIndexPageMessage(cursor?: string) {
+  return invoiceMessage('invoices', {...(cursor !== undefined ? {cursor} : {}),
+    request: {method: 'GET', operation: 'list-indexed-invoices'}}, 'InvoiceIndex')
+}
+
 export function invoiceDisclosureDiscoveryMessage(cursor?: string) {
   return invoiceMessage('invoice-disclosure-index', {...(cursor !== undefined ? {cursor} : {}),
     request: {method: 'GET', operation: 'discover-disclosed-invoices'}})
@@ -75,7 +80,7 @@ export type RegisteredCommunicationMessage = ReturnType<typeof invoiceVerificati
 function invoiceMessage(artifactId: string, meta: Readonly<{request: Readonly<{method: 'GET' | 'POST'; operation: string}>;
   manifestVersion?: string; grantId?: string; ublGrantId?: string; representation?: InvoiceCommunicationRepresentation;
   offset?: number; cursor?: string; receiptReference?: string; entryId?: string; artifactId?: string}> & Partial<SectionLinkCommand & Pick<ConfidentialArtifactGatewayRequest, 'document' | 'fileName'>>,
-  type: 'DigitalDocument' | 'Invoice' | 'DocumentSection' = 'DigitalDocument') {
+  type: 'DigitalDocument' | 'Invoice' | 'DocumentSection' | 'InvoiceIndex' = 'DigitalDocument') {
   const id = randomUUID()
   const communicationId = randomUUID()
   const attachmentId = randomUUID()
