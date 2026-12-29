@@ -639,6 +639,7 @@ export class AntifraudGatewayClient {
   async storeConfidentialArtifact(input: ConfidentialArtifactGatewayRequest): Promise<Readonly<{
     document: Readonly<Record<string, unknown>>
     artifact: Readonly<{artifactId: string; objectName: string; byteCount: number}>
+    originalReadback?: Readonly<{artifactId: string; byteCount: number}>
   }>> {
     rejectClientOwnedAuthority(input)
     return this.#post('/v1/confidential-artifacts', input)

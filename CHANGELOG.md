@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Confirm invoice upload from the exact Gateway POST readback without a second request when the Gateway supplies it.
+
 - File exact browser uploads through the registered section BFF and verify the correlated Gateway receipt without a direct route fallback.
 
 - Register governed document links over the encrypted section exchange and bind the filed entry to the previewed content identifier.

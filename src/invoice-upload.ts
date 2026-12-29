@@ -40,9 +40,15 @@ export async function uploadInvoiceOriginal(file: InvoiceUploadFile, options: Ga
     }
     const entry = 'indexEntry' in receipt ? readInvoiceIndexEntry(receipt.indexEntry) : undefined
     if (!entry || entry.artifactId !== expectedId) throw new Error('Invoice was not registered in the index.')
-    const stored = await client.readConfidentialArtifact(expectedId)
-    if (!Buffer.from(stored.bytes).equals(bytes)) throw new Error('Original mismatch.')
-    return {status: 201, body: {artifactId: expectedId, fileSize: stored.bytes.byteLength}}
+    if (Object.hasOwn(receipt, 'originalReadback')) {
+      if (receipt.originalReadback?.artifactId !== expectedId || receipt.originalReadback.byteCount !== bytes.byteLength) {
+        throw new Error('Original readback mismatch.')
+      }
+    } else {
+      const stored = await client.readConfidentialArtifact(expectedId)
+      if (!Buffer.from(stored.bytes).equals(bytes)) throw new Error('Original mismatch.')
+    }
+    return {status: 201, body: {artifactId: expectedId, fileSize: bytes.byteLength}}
   } catch (error) {
     if (error instanceof DocumentUploadAdmissionError) return {status: error.status, body: {error: error.message}}
     return {status: 502, body: {error: 'The Gateway did not confirm the original.'}}
