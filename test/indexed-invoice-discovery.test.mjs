@@ -1,0 +1,92 @@
+// Flow contract: only currently authorized, signed PDF versions in the recipient index can be listed. The browser receives a selection and cursor, without Gateway IDs or tokens.
+import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import test from 'node:test'
+import {buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
+import * as sdk from '../dist/index.js'
+
+const digest = text => buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').update(text).digest())
+const valid = digest('signed original')
+const hidden = digest('another sector')
+const unsigned = digest('no signature')
+const xml = digest('structured original')
+const version = digest('proof')
+const indexedAt = '2026-12-29T00:00:00.000Z'
+const portalOrigin = 'https://portal.example'
+const gatewayEndpoint = 'https://gateway.example'
+const request = (query = '') => new Request(portalOrigin + '/api/invoices' + query, {
+  headers: {cookie: 'session=owner', 'sec-fetch-site': 'same-origin'},
+})
+
+function fixture(t) {
+  const directory = mkdtempSync(join(tmpdir(), 'indexed-invoice-'))
+  t.after(() => rmSync(directory, {recursive: true, force: true}))
+  const authority = join(directory, 'authority.cjs')
+  const calls = []
+  let active = true
+  let revoke = false
+  let mismatch = false
+  const details = new Map([[valid, 'invoice:clinic-1'], [hidden, 'invoice:other-sector']])
+  writeFileSync(authority, `module.exports = {
+    accessKind: 'indexed', portalOrigin: '${portalOrigin}', gatewayEndpoint: '${gatewayEndpoint}',
+    resolveInvoiceIndexSession(cookie) { return globalThis.__testInvoiceToken(cookie) },
+    resolveDocument(cookie, reference, manifestVersion) {
+      if (cookie === 'session=owner' && reference === 'invoice:clinic-1') return {issuerReference: 'org:clinic', pdf: {
+        kind: 'indexed', invoiceReference: reference, manifestVersion, artifactId: '${valid}', issuerReference: 'org:clinic'
+      }}
+    }
+  }`)
+  t.after(() => { delete globalThis.__testInvoiceToken })
+  globalThis.__testInvoiceToken = cookie => active && cookie === 'session=owner' ? 'current-gateway-token' : undefined
+  const mock = t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const {pathname, search} = new URL(input)
+    calls.push(pathname + search)
+    assert.equal(init.headers.authorization, 'Bearer current-gateway-token')
+    if (pathname === '/v1/document-index/invoices') {
+      return Response.json({entries: [valid, hidden, unsigned, xml].map(artifactId => ({
+        artifactId, indexedAt, mediaType: artifactId === xml ? 'application/xml' : 'application/pdf',
+        origin: 'uploaded', classification: 'https://schema.org/Invoice',
+      })), nextCursor: 'next-page'})
+    }
+    const artifactId = pathname.split('/').at(-2)
+    if (revoke) active = false
+    const invoiceReference = details.get(artifactId)
+    return Response.json(invoiceReference
+      ? {artifactId: mismatch ? xml : artifactId, status: 'verified', invoiceReference, issuerReference: 'org:clinic', manifestVersion: version}
+      : {artifactId, status: 'no-proof'})
+  })
+  return {authority, calls, mock, revokeDuringProof() { revoke = true }, wrongProof() { mismatch = true }}
+}
+
+test('returns only the exact authorized signed PDF and an opaque page cursor', async t => {
+  const {authority, calls} = fixture(t)
+  const route = sdk.openConfiguredIndexedInvoiceDiscoveryRoute(authority)
+  const response = await route(request('?cursor=previous-page'))
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('cache-control'), 'private, no-store')
+  assert.deepEqual(await response.json(), {
+    entries: [{invoiceReference: 'invoice:clinic-1', invoiceVersion: version, indexedAt}], nextCursor: 'next-page',
+  })
+  assert.equal(calls[0], '/v1/document-index/invoices?cursor=previous-page')
+  assert.equal(calls.length, 4)
+  assert.ok(calls.every(path => !path.includes(xml)))
+})
+
+test('withholds all entries for revoked sessions and rejects invalid upstream proof bindings', async t => {
+  const {authority, calls, wrongProof, revokeDuringProof} = fixture(t)
+  const route = sdk.openConfiguredIndexedInvoiceDiscoveryRoute(authority)
+  assert.equal((await route(new Request(portalOrigin + '/api/invoices', {
+    headers: {cookie: 'session=owner', 'sec-fetch-site': 'cross-site'},
+  }))).status, 403)
+  assert.equal((await route(request('?cursor=a&cursor=b'))).status, 400)
+  assert.equal(calls.length, 0)
+  wrongProof()
+  assert.equal((await route(request())).status, 502)
+  revokeDuringProof()
+  const denied = await route(request())
+  assert.equal(denied.status, 404)
+  assert.doesNotMatch(await denied.text(), /invoice:clinic-1|next-page/)
+})
