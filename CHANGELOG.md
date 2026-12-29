@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Preserve the adjudicated owner and insurer responsibilities and outstanding clinic payments in protected settlement reads and the shared portal route. Retain compatibility with Gateway responses that only provide balances.
+  The packed SDK returned the exact allocation through a local HTTP portal adapter, Gateway `60ac9a9` and the Firestore emulator. A revoked Gateway token withheld the same settlement from the portal.
+
 - Serve the exact verified invoice PDF through a same-origin portal route for a current index owner or an explicit professional disclosure. Recheck authorization before sending the private attachment.
 
 - Resolve the exact verified PDF and UBL references for one authorized private index entry.
