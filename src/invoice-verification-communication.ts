@@ -1,10 +1,15 @@
 import {randomUUID} from 'node:crypto'
+import {readDidCommCommunicationBatch} from 'antifraud-data-utils-ts/didcomm-contracts'
 
 export const invoiceCommunicationPath = '/v1/didcomm/communications'
 export const invoiceCommunicationResultPath = invoiceCommunicationPath + '/_result'
 export const maximumInvoiceCommunicationEnvelopeBytes = 128 * 1024
 
-export function invoiceVerificationMessage(artifactId: string, manifestVersion: string) {
+export const invoiceCommunicationChunkSize = 32 * 1024
+export type InvoiceCommunicationRepresentation = 'invoice-pdf' | 'invoice-ubl' | 'checkout-receipt'
+type ChunkSelection = Readonly<{representation: InvoiceCommunicationRepresentation; offset: number}>
+
+export function invoiceVerificationMessage(artifactId: string, manifestVersion: string, chunk?: ChunkSelection) {
   const id = randomUUID()
   const communicationId = randomUUID()
   const attachmentId = randomUUID()
@@ -15,7 +20,7 @@ export function invoiceVerificationMessage(artifactId: string, manifestVersion: 
       operationDocument: {data: {type: 'Attachment', id: attachmentId}},
     }}]},
     attachments: [{id: attachmentId, media_type: 'application/vnd.api+json', data: {json: {data: [{
-      type: 'DigitalDocument', id: artifactId, meta: {manifestVersion, request: {method: 'GET', operation: 'verify-invoice'}},
+      type: 'DigitalDocument', id: artifactId, meta: {manifestVersion, ...chunk, request: {method: 'GET', operation: chunk ? 'read-invoice-chunk' : 'verify-invoice'}},
     }]}}}],
   } as const
 }
@@ -45,4 +50,28 @@ export function correlateInvoiceVerificationReply(payload: unknown, messageId: s
     if (object(result) && result.communicationId === communicationId && object(result.receipt)) return result.receipt
   }
   throw new Error('The expected invoice verification reply is unavailable.')
+}
+
+export function readInvoiceOriginalChunk(payload: unknown, expected: ChunkSelection & Readonly<{
+  communicationId: string; artifactId: string; mediaType: string; limit: number; knownLength: number | undefined
+}>) {
+  const entries = readDidCommCommunicationBatch(payload)
+  const [entry] = entries
+  const attachment = entry?.attachments[0]
+  const meta = entry?.communication.meta
+  if (entries.length !== 1 || entry?.communication.id !== expected.communicationId
+    || entry.operations.length || entry.attachments.length !== 1 || !attachment
+    || attachment.media_type !== expected.mediaType || !('base64' in attachment.data)
+    || !object(meta) || meta.artifactId !== expected.artifactId || meta.representation !== expected.representation
+    || meta.offset !== expected.offset || typeof meta.totalBytes !== 'number' || !Number.isSafeInteger(meta.totalBytes)
+    || meta.totalBytes <= expected.offset || meta.totalBytes > expected.limit
+    || (expected.knownLength !== undefined && meta.totalBytes !== expected.knownLength)
+    || attachment.byte_count !== Math.min(invoiceCommunicationChunkSize, meta.totalBytes - expected.offset)) {
+    throw new Error('The expected original attachment is unavailable.')
+  }
+  const bytes = Buffer.from(attachment.data.base64, 'base64url')
+  if (bytes.byteLength !== attachment.byte_count || bytes.toString('base64url') !== attachment.data.base64) {
+    throw new Error('The expected original attachment is unavailable.')
+  }
+  return {bytes, totalBytes: meta.totalBytes}
 }
