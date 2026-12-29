@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Serve the exact verified invoice PDF through a same-origin portal route for a current index owner or an explicit professional disclosure. Recheck authorization before sending the private attachment.
+
 - Resolve the exact verified PDF and UBL references for one authorized private index entry.
 
 - Read a signed invoice original through an explicit current professional disclosure and recheck the exact proof and file role after fetching the bytes.
