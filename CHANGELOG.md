@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Serve a version-bound invoice balance view with settled amounts and no internal payer, adjudication or receipt references.
+
 - Allow a portal to pin the exact signed invoice version in a PDF attachment URL. Check the pin against the authorized original at both session checks.
   A local HTTPS adapter followed the attachment from unsigned FHIR R4 and R5 collections to identical PDF bytes for the index holder and the admitted professional. The old link could not select a replacement manifest, and the relevant recipient lost access after disclosure or token revocation.
 
