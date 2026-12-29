@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.0 - 2026-12-29
+
 - Serve registered, version-pinned invoice proof and original downloads through the shared portal handler.
 
 - Discover the current signed manifest for an exact indexed invoice original over registered encrypted Communications. Keep original downloads bound to an explicit signed version.
