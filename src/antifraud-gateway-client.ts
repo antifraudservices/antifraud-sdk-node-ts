@@ -1151,11 +1151,10 @@ export class AntifraudGatewayClient {
     return {invoiceReference, issuerReference, invoiceVersion: manifestVersion}
   }
 
-  /** Prepare once, then retry submission or recover the same request's reply without re-sealing it. */
-  async prepareIndexedInvoiceVerification(artifactId: string, manifestVersion: string) {
+  /** Prepare proof discovery or an exact-version check. Reuse the sealed request on retry. */
+  async prepareIndexedInvoiceVerification(artifactId: string, manifestVersion?: string) {
     assertSha3_384EvidenceContentId(artifactId)
-    if (!manifestVersion) throw new TypeError('An exact invoice manifest version is required.')
-    assertSha3_384EvidenceContentId(manifestVersion)
+    if (manifestVersion !== undefined) assertSha3_384EvidenceContentId(manifestVersion)
     const prepared = await this.#prepareInvoiceCommunication(invoiceVerificationMessage(artifactId, manifestVersion))
     return {submit: prepared.submit, readReply: async () =>
       this.#parseIndexedInvoiceRepresentations((await prepared.readReply()).receipt, artifactId, manifestVersion)}
@@ -1191,7 +1190,6 @@ export class AntifraudGatewayClient {
   async readVerifiedIndexedInvoiceRepresentations(artifactId: string, expectedVersion?: string): Promise<VerifiedIndexedInvoiceRepresentations> {
     assertSha3_384EvidenceContentId(artifactId)
     if (this.#invoiceCommunication) {
-      if (!expectedVersion) throw new TypeError('An exact invoice manifest version is required.')
       const prepared = await this.prepareIndexedInvoiceVerification(artifactId, expectedVersion)
       await prepared.submit()
       return prepared.readReply()

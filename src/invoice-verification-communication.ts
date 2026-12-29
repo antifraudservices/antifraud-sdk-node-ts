@@ -9,8 +9,8 @@ export const invoiceCommunicationChunkSize = 32 * 1024
 export type InvoiceCommunicationRepresentation = 'invoice-pdf' | 'invoice-ubl' | 'checkout-receipt'
 type ChunkSelection = Readonly<{representation: InvoiceCommunicationRepresentation; offset: number}>
 
-export function invoiceVerificationMessage(artifactId: string, manifestVersion: string, chunk?: ChunkSelection) {
-  return invoiceMessage(artifactId, {manifestVersion, ...chunk,
+export function invoiceVerificationMessage(artifactId: string, manifestVersion?: string, chunk?: ChunkSelection) {
+  return invoiceMessage(artifactId, {...(manifestVersion === undefined ? {} : {manifestVersion}), ...chunk,
     request: {method: 'GET', operation: chunk ? 'read-invoice-chunk' : 'verify-invoice'}})
 }
 
