@@ -39,9 +39,15 @@ export function documentSectionReadMessage(section?: string, cursor?: string) {
   }, 'DocumentSection')
 }
 
+export function documentSectionOriginalMessage(section: string, entryId: string, artifactId: string, offset: number) {
+  return invoiceMessage(section, {entryId, artifactId, offset,
+    request: {method: 'GET', operation: 'read-document-section-original'}}, 'DocumentSection')
+}
+
 function invoiceMessage(artifactId: string, meta: Readonly<{request: Readonly<{method: 'GET' | 'POST'; operation: string}>;
   manifestVersion?: string; grantId?: string; ublGrantId?: string; representation?: InvoiceCommunicationRepresentation;
-  offset?: number; cursor?: string; receiptReference?: string}>, type: 'DigitalDocument' | 'Invoice' | 'DocumentSection' = 'DigitalDocument') {
+  offset?: number; cursor?: string; receiptReference?: string; entryId?: string; artifactId?: string}>,
+  type: 'DigitalDocument' | 'Invoice' | 'DocumentSection' = 'DigitalDocument') {
   const id = randomUUID()
   const communicationId = randomUUID()
   const attachmentId = randomUUID()
@@ -75,7 +81,7 @@ function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
-export type RegisteredOperationResultField = 'receipt' | 'settlement' | 'recorded-settlement' | 'sections' | 'page'
+export type RegisteredOperationResultField = 'receipt' | 'settlement' | 'recorded-settlement' | 'sections' | 'page' | 'original'
 
 export function correlateInvoiceCommunicationReply(payload: unknown, messageId: string, threadId: string,
   communicationId: string, resultField: RegisteredOperationResultField) {
@@ -92,7 +98,8 @@ export function correlateInvoiceCommunicationReply(payload: unknown, messageId: 
   throw new Error('The expected registered Communication reply is unavailable.')
 }
 
-export function readInvoiceOriginalChunk(payload: unknown, expected: ChunkSelection & Readonly<{
+export function readInvoiceOriginalChunk(payload: unknown, expected: Readonly<{
+  representation: InvoiceCommunicationRepresentation | 'section-original'; offset: number;
   communicationId: string; artifactId: string; mediaType: string; limit: number; knownLength: number | undefined
 }>) {
   const entries = readDidCommCommunicationBatch(payload)

@@ -2,7 +2,7 @@ import {invoiceSettlementReceiptReference, parseInvoiceSettlement, parseRegister
 export type {InvoiceSettlement, InvoiceSettlementBalance, InvoiceSettlementSelection} from './invoice-settlement-response.js'
 import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
-import {correlateInvoiceCommunicationReply, documentSectionReadMessage, invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage,
+import {correlateInvoiceCommunicationReply, documentSectionReadMessage, documentSectionOriginalMessage, invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage,
   type RegisteredOperationResultField,
   maximumInvoiceCommunicationEnvelopeBytes, requireEncryptedInvoiceCommunication,
   readInvoiceOriginalChunk, invoiceCommunicationChunkSize, type InvoiceCommunicationRepresentation,
@@ -977,13 +977,36 @@ export class AntifraudGatewayClient {
   }
 
   async readSectionDocument(section: string, entryId: string, artifactId: string): Promise<OriginalArtifact> {
-    this.#requireSectionCompatibility()
     requireSectionId(section)
     if (!documentSectionEntryId.test(entryId)) throw new TypeError('A valid document entry identifier is required.')
     assertSha3_384EvidenceContentId(artifactId)
+    if (this.#registeredSectionReads) return this.#readRegisteredSectionOriginal(section, entryId, artifactId)
     const response = await this.#requestProtectedDocument(sectionPath + '/' + section + '/' + entryId + '/file',
       'GET', undefined, 'document sections')
     return readVerifiedArtifact(response, artifactId, 8 * 1024 * 1024)
+  }
+
+  async #readRegisteredSectionOriginal(section: string, entryId: string, artifactId: string): Promise<OriginalArtifact> {
+    let original: OriginalArtifact | undefined
+    for (let offset = 0; offset < (original?.bytes.byteLength ?? 1); offset += invoiceCommunicationChunkSize) {
+      const request = await this.#prepareInvoiceCommunication(
+        documentSectionOriginalMessage(section, entryId, artifactId, offset), 'original')
+      await request.submit()
+      const {reply, communicationId, result} = await request.readReply()
+      const {mediaType, fileName} = result
+      if (result.section !== section || result.entryId !== entryId || result.artifactId !== artifactId
+        || typeof mediaType !== 'string' || !documentMediaType.test(mediaType) || typeof fileName !== 'string'
+        || (original && (mediaType !== original.mediaType || fileName !== original.fileName))) {
+        throw new Error('The expected section original is unavailable.')
+      }
+      const part = readInvoiceOriginalChunk(reply, {communicationId, artifactId, representation: 'section-original',
+        offset, mediaType, limit: 8 * 1024 * 1024, knownLength: original?.bytes.byteLength})
+      original ??= {mediaType, fileName, bytes: new Uint8Array(part.totalBytes)}
+      original.bytes.set(part.bytes, offset)
+    }
+    if (!original) throw new Error('The expected section original is unavailable.')
+    assertSha3_384EvidenceContentIdMatchesDigest(artifactId, createHash('sha3-384').update(original.bytes).digest('base64'))
+    return Object.freeze(original)
   }
 
   #requireSectionCompatibility() {

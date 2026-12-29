@@ -32,7 +32,10 @@ document attachment. Both submit and result retrieval use HTTPS POST.
 The SDK validates message, thread and Communication correlation before
 projecting the catalog or page. Missing custody and a refused result
 terminate the request. Catalog and page reads never retry a direct Gateway
-GET under this profile. The registered configuration refuses uploads,
-external link filing and original downloads until their registered
-operations are available. Keep the profile out of the general section
-deployment until those journeys are accepted.
+GET under this profile. Original downloads reuse the same exchange with a
+section, entry ID, content identifier and bounded offset. The SDK checks
+correlation, stable file metadata and the complete content digest before
+the BFF can release bytes. Withdrawal during a later fragment withholds
+the entire download. The configuration refuses uploads and external link
+filing until their registered operations are available. Keep the profile
+out of the general section deployment until those journeys are accepted.
