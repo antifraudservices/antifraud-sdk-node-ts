@@ -273,6 +273,28 @@ be atomic for concurrent workers. Use the same proof when registration
 committed but its response was lost. The result contains delivery and proof
 receipts. A payment provider receipt has its own reference and lifecycle.
 
+## Encrypted invoice verification
+
+Supply an `invoiceCommunication` adapter on `AntifraudGatewayClient` to use
+the registered encrypted Gateway profile. The trusted adapter seals the
+SDK's Communication batch and authenticates and decrypts the reply for the
+current enrollment. It owns device and Gateway key selection. The SDK
+binds the result to the exact thread, message, Communication and signed
+manifest version.
+
+Call `prepareIndexedInvoiceVerification(artifactId, manifestVersion)` to
+retain a prepared request. Call `submit()` for acknowledgment and
+`readReply()` for the protected result. Retrying either method on the same
+prepared request preserves the exact submitted ciphertext.
+`readVerifiedIndexedInvoiceRepresentations(artifactId, manifestVersion)`
+offers the combined call.
+
+The reusable PDF BFF can resolve this adapter through
+`resolveInvoiceCommunication(cookie, selection)` for an authorized indexed
+invoice. This profile uses encrypted POSTs to verify the proof before and
+after the current protected PDF download. If the configured authority
+cannot provide a transport for the session, the BFF withholds the PDF.
+
 ## Invoice settlement
 
 `AntifraudGatewayClient.readInvoiceSettlement` reads the current balances and

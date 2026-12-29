@@ -2,7 +2,7 @@ import {isDeepStrictEqual} from 'node:util'
 import {assertSha3_384EvidenceContentId} from 'antifraud-data-utils-ts'
 import {
   AntifraudGatewayClient, fulfillmentRequestShape, GatewayProtectedRequestError,
-  type DisclosedInvoiceOriginalSelection, type IndexedInvoiceOriginalSelection,
+  type DisclosedInvoiceOriginalSelection, type IndexedInvoiceOriginalSelection, type RegisteredInvoiceCommunication,
 } from './antifraud-gateway-client.js'
 
 export type AuthorizedInvoicePdfSelection = Readonly<{invoiceReference: string; gatewayAccessToken: string}> & (
@@ -14,6 +14,7 @@ type Configuration = Readonly<{
   portalOrigin: string
   gatewayEndpoint: string
   resolveSelection(cookie: string, invoiceReference: string, manifestVersion?: string): Promise<AuthorizedInvoicePdfSelection | undefined>
+  resolveInvoiceCommunication?(cookie: string, selection: AuthorizedInvoicePdfSelection): Promise<RegisteredInvoiceCommunication | undefined>
   allowLoopbackTest?: boolean
   fetch?: typeof fetch
 }>
@@ -57,8 +58,12 @@ export function createVerifiedInvoicePdfRoute(config: Configuration) {
       const selected = structuredClone(await config.resolveSelection(cookie, reference, version))
       if (!selected?.gatewayAccessToken || selected.invoiceReference !== reference ||
         (version !== undefined && selected.manifestVersion !== version)) return unavailable()
+      const invoiceCommunication = selected.kind === 'indexed' && config.resolveInvoiceCommunication
+        ? await config.resolveInvoiceCommunication(cookie, selected) : undefined
+      if (selected.kind === 'indexed' && config.resolveInvoiceCommunication && !invoiceCommunication) return unavailable()
       const client = new AntifraudGatewayClient({
         baseUrl: gateway.origin, bearerCredential: async () => selected.gatewayAccessToken,
+        ...(invoiceCommunication ? {invoiceCommunication} : {}),
         allowLocalTestEndpoint: loopback, ...(config.fetch ? {fetch: config.fetch} : {}),
       })
       const original = selected.kind === 'indexed'
