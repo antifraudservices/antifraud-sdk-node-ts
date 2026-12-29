@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Send the exact signed invoice version on protected settlement reads and receipt writes so the Gateway can deny stale versions before consulting the provider.
+
 ## 0.7.0 - 2026-12-29
 
 - Discover verified PDF selections from a currently authorized recipient invoice index, retaining pagination and filtering each item by the portal document authority.
