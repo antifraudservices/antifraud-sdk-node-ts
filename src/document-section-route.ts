@@ -75,7 +75,7 @@ export function createDocumentSectionRoute(config: SectionPortalConfiguration) {
       const section = params.get('section')
       if (!(reading && params.size === 0)
         && (!section || !documentSectionId.test(section) || params.getAll('section').length !== 1)) return invalid()
-      if (config.resolveSectionCommunication && !reading) {
+      if (config.resolveSectionCommunication && !reading && !isLinkRequest(request)) {
         return answer({error: 'This document operation is unavailable on the registered transport.'}, 503)
       }
       const communication = await config.resolveSectionCommunication?.(cookie)
@@ -128,7 +128,7 @@ async function fileSection(sdk: AntifraudGatewayClient, session: PortalSession, 
 ): Promise<Response> {
   if (params.size !== 1) return invalid()
   const mediaType = request.headers.get('content-type') ?? ''
-  if (mediaType === 'application/json' && request.headers.get('x-document-reference') === null) {
+  if (isLinkRequest(request)) {
     const value = await readDocumentPortalJson(request)
     if (!value || Object.keys(value).length !== 4) return invalid()
     const {classification, documentReference, providerReference, providerDocumentReference} = value
@@ -164,6 +164,10 @@ async function fileSection(sdk: AntifraudGatewayClient, session: PortalSession, 
     document: {id: documentReference, name: fileName, additionalType: classification, version},
   }))
   return answer({entry}, 201)
+}
+
+function isLinkRequest(request: Request): boolean {
+  return request.headers.get('content-type') === 'application/json' && !request.headers.has('x-document-reference')
 }
 
 function eligibleProviders(session: PortalSession): readonly DocumentProviderChoice[] {

@@ -36,6 +36,9 @@ GET under this profile. Original downloads reuse the same exchange with a
 section, entry ID, content identifier and bounded offset. The SDK checks
 correlation, stable file metadata and the complete content digest before
 the BFF can release bytes. Withdrawal during a later fragment withholds
-the entire download. The configuration refuses uploads and external link
-filing until their registered operations are available. Keep the profile
-out of the general section deployment until those journeys are accepted.
+the entire download. To file a link, the SDK previews the authorized
+provider version and pins its content identifier in a separate filing
+Communication. It checks the returned entry against that preview.
+The registered profile refuses uploads until their operation is
+available. Keep the profile out of the general section deployment until
+upload acceptance is complete.

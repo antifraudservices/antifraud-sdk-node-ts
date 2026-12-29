@@ -1,5 +1,6 @@
 // Flow contract: the same-origin portal preserves approved catalog labels, reports validated upload refusals, files and lists governed originals through the authenticated SDK, then releases only bytes matching the selected version. The session owns provider choices and the browser cannot supply organization authority.
 // Registered original downloads reassemble correlated DIDComm attachments and withhold every byte on later denial or digest mismatch.
+// Registered link filing pins the provider preview and sends only encrypted Communications to the Gateway.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -18,6 +19,55 @@ const entryId = createHash('sha256').update(JSON.stringify([documentReference, a
 const classification = 'https://schema.org/DigitalDocument'
 const entry = {entryId, artifactId, documentReference, classification, origin: 'uploaded', mediaType: 'application/pdf',
   indexedAt: '2026-12-26T20:00:00.000Z'}
+
+test('files the exact authorized provider link through registered POST without a fallback', async () => {
+  const requests = []
+  const command = {documentReference, classification, providerReference: 'provider:one', providerDocumentReference: 'file:one'}
+  const path = '/v1/didcomm/communications'
+  let message
+  const handler = sdk.createDocumentSectionRoute({
+    portalOrigin: portal, gatewayEndpoint: gateway,
+    resolveSession: async () => ({gatewayAccessToken: 'holder-token',
+      documentProviders: [{reference: 'provider:one', label: 'Approved provider'}]}),
+    resolveSectionCommunication: async () => ({
+      async seal(request) {message = request; return 'header.key.iv.ciphertext.tag'},
+      async openVerifiedReply() {
+        const [operation] = message.attachments[0].data.json.data
+        const communicationId = message.body.data[0].id
+        const result = operation.meta.request.method === 'GET' ? {preview: {artifactId, mediaType: entry.mediaType}}
+          : {entry: {...entry, origin: 'linked'}}
+        return {inReplyTo: message.id, threadId: message.thid, results: [{communicationId, ...result}]}
+      },
+    }),
+    fetch: async (input, init) => {
+      assert.equal(init.method, 'POST')
+      const url = new URL(input)
+      assert.equal(url.search, '')
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer holder-token')
+      assert.deepEqual(JSON.parse(init.body), {request: 'header.key.iv.ciphertext.tag'})
+      if (url.pathname === path) {
+        requests.push(message.attachments[0].data.json.data[0])
+        return new Response(null, {status: 202})
+      }
+      assert.equal(url.pathname, path + '/_result')
+      return Response.json({response: 'reply.key.iv.ciphertext.tag'})
+    },
+  })
+  const post = value => handler(new Request(api + '?section=agreements', {
+    method: 'POST', headers: {'content-type': 'application/json', cookie: 'session=holder', origin: portal},
+    body: JSON.stringify(value),
+  }))
+  assert.equal((await post({...command, providerReference: 'provider:foreign'})).status, 403)
+  const registered = await post(command)
+  assert.equal(registered.status, 201)
+  assert.deepEqual(await registered.json(), {entry: {...entry, origin: 'linked'}})
+  assert.deepEqual(requests, [
+    {type: 'DocumentSection', id: 'agreements',
+      meta: {...command, request: {method: 'GET', operation: 'preview-document-section-link'}}},
+    {type: 'DocumentSection', id: 'agreements',
+      meta: {...command, artifactId, request: {method: 'POST', operation: 'register-document-section-link'}}},
+  ])
+})
 
 test('a registered section BFF uses only encrypted POST for reads and refuses missing or withdrawn custody', async () => {
   const cursor = 'a'.repeat(64)

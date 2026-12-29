@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Register governed document links over the encrypted section exchange and bind the filed entry to the previewed content identifier.
+
 - Prepare a QuickBooks Online bill review from the registered connector's verified UBL with explicit source, vendor, currency and item mappings.
 
 - Recover exact section originals from correlated registered DIDComm attachments and verify the complete content digest before releasing a download.
