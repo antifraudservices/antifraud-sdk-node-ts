@@ -3,6 +3,7 @@
 // A portal balance view pins the version and exposes confirmed amounts without revealing internal receipt, payer or adjudication identifiers.
 // The client requests the exact signed version on the wire before the Gateway reads or records a receipt.
 // The registered balance route uses only signed encrypted Gateway POST and withholds a reply with a substituted correlation, invoice version, or extra private fields.
+// The recording client reuses its exact sealed request and requires a durable receipt acknowledgment without disclosing provider receipt details.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -284,4 +285,57 @@ test('reads versioned amounts through registered settlement custody and never fa
   authorized = false
   assert.equal((await route(request())).status, 404)
   assert.deepEqual(requests, Array.from({length: 6}, () => wire).flat())
+})
+
+test('prepares a version-pinned receipt once and verifies only the correlated encrypted durable acknowledgment', async () => {
+  const {receipts, adjudicationReference: _private, ...publicSettlement} = {...settlement, ...allocation}
+  const sent = []
+  let sealed
+  let duplicateSeals = 0
+  let reply
+  const requestText = 'request.key.iv.payload.tag'
+  const replyText = 'reply.key.iv.payload.tag'
+  const invoiceCommunication = {
+    async seal(message) {
+      duplicateSeals++
+      sealed = message
+      assert.deepEqual(message.attachments[0].data.json.data, [{
+        type: 'Invoice', id: invoiceReference, meta: {manifestVersion: invoiceVersion,
+          receiptReference: receipt.receiptReference, request: {method: 'POST', operation: 'record-invoice-settlement-receipt'}},
+      }])
+      return requestText
+    },
+    async openVerifiedReply(ciphertext) {
+      assert.equal(ciphertext, replyText)
+      return reply
+    },
+  }
+  const client = new sdk.AntifraudGatewayClient({baseUrl: gatewayEndpoint, invoiceCommunication,
+    bearerCredential: async () => 'recorder-only', async fetch(url, init) {
+      const {pathname} = new URL(url)
+      sent.push([pathname, init.method, JSON.parse(init.body)])
+      assert.equal(init.headers.authorization, 'Bearer recorder-only')
+      return pathname.endsWith('/_result')
+        ? Response.json({response: replyText}) : new Response(null, {status: 202})
+    },
+  })
+  const pending = await client.prepareRegisteredInvoiceSettlementReceipt(selection, receipt.receiptReference)
+  await pending.submit()
+  await pending.submit()
+  const confirmation = {communicationId: sealed.body.data[0].id, settlement: publicSettlement, receiptRecorded: true}
+  reply = {inReplyTo: sealed.id, threadId: sealed.thid, results: [confirmation]}
+  assert.deepEqual(await pending.readReply(), publicSettlement)
+  const prefix = '/v1/didcomm/communications'
+  assert.deepEqual(sent, [prefix, prefix, prefix + '/_result'].map(path => [path, 'POST', {request: requestText}]))
+  for (const invalid of [
+    {...confirmation, receiptRecorded: false},
+    {...confirmation, communicationId: 'other-operation'},
+    {...confirmation, settlement: {...publicSettlement, invoiceVersion: digest('other manifest')}},
+    {...confirmation, settlement: {...publicSettlement, receipts}},
+  ]) {
+    reply = {...reply, results: [invalid]}
+    await assert.rejects(pending.readReply(), /expected|invalid/iu)
+  }
+  await assert.rejects(client.prepareRegisteredInvoiceSettlementReceipt(selection, 'invalid reference'), /receipt reference/u)
+  assert.equal(duplicateSeals, 1)
 })

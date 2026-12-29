@@ -1161,7 +1161,7 @@ export class AntifraudGatewayClient {
   }
 
   async #prepareInvoiceCommunication(message: ReturnType<typeof invoiceVerificationMessage>,
-    resultField: 'receipt' | 'settlement' = 'receipt') {
+    resultField: 'receipt' | 'settlement' | 'recorded-settlement' = 'receipt') {
     const communication = this.#invoiceCommunication
     if (!communication) throw new Error('Registered invoice Communications are unavailable.')
     this.#requireProtectedEndpoint(invoiceCommunicationPath, 'invoice verification')
@@ -1374,15 +1374,29 @@ export class AntifraudGatewayClient {
 
   /** Read version-pinned totals through registered custody without accessing provider receipts. */
   async readRegisteredInvoiceSettlement(selection: InvoiceSettlementSelection) {
-    const {invoiceReference, invoiceVersion} = selection
+    const prepared = await this.#prepareRegisteredSettlement(selection)
+    await prepared.submit()
+    return prepared.readReply()
+  }
+
+  /** Bind a provider receipt to one signed invoice version and reuse the sealed request for retries. */
+  async prepareRegisteredInvoiceSettlementReceipt(selection: InvoiceSettlementSelection, receiptReference: string) {
+    if (typeof receiptReference !== 'string' || !invoiceSettlementReceiptReference.test(receiptReference)) {
+      throw new TypeError('A provider receipt reference is required.')
+    }
+    return this.#prepareRegisteredSettlement(selection, receiptReference)
+  }
+
+  async #prepareRegisteredSettlement({invoiceReference, invoiceVersion}: InvoiceSettlementSelection, receiptReference?: string) {
     if (typeof invoiceReference !== 'string' || !fulfillmentRequestShape.test(invoiceReference)) {
       throw new TypeError('An invoice settlement reference is required.')
     }
     assertSha3_384EvidenceContentId(invoiceVersion)
     const communication = await this.#prepareInvoiceCommunication(
-      invoiceSettlementMessage(invoiceReference, invoiceVersion), 'settlement')
-    await communication.submit()
-    return parseRegisteredInvoiceSettlementBalance(selection, (await communication.readReply()).result)
+      invoiceSettlementMessage(invoiceReference, invoiceVersion, receiptReference),
+      receiptReference === undefined ? 'settlement' : 'recorded-settlement')
+    return {submit: communication.submit, readReply: async () =>
+      parseRegisteredInvoiceSettlementBalance({invoiceReference, invoiceVersion}, (await communication.readReply()).result)}
   }
 
   async recordInvoiceSettlementReceipt(selection: InvoiceSettlementSelection, receiptReference: string) {

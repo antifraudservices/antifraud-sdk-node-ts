@@ -330,6 +330,17 @@ custody and the exact signed invoice version. The client sends the
 Gateway reply's request, thread, operation and invoice version. The result
 requires a complete allocation and excludes provider receipt identities.
 
+For registered receipt recording, call
+`prepareRegisteredInvoiceSettlementReceipt(selection, receiptReference)`
+with the current recorder credential and its registered custody. Reuse the
+returned `submit()` and `readReply()` for the same in-flight request. The
+receipt operation uses only encrypted POST. The result must match the
+original request, thread, operation and signed invoice version and report
+that the receipt was recorded. It yields the authorized settlement amounts
+without the provider receipt details. Reusing a provider receipt across fresh
+jobs relies on the Gateway's idempotent exact receipt check and durable
+readback.
+
 A deployment-owned authority can supply
 `resolveSettlementCommunication(cookie, selection)` to
 `openConfiguredVersionedInvoiceBalanceRoute`. The selection comes from the
