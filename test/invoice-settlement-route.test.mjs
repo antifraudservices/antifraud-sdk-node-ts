@@ -1,8 +1,12 @@
 // Flow contract: the portal resolves its authenticated selection and displays only the exact authorized invoice settlement. A stale version, claimed authority, cross-site request or revoked session yields no receipt. A server worker can submit only a provider receipt reference and requires its verified readback.
 // New Gateways return a complete, internally consistent allocation. A legacy balance-only response remains readable without assuming either party's responsibility.
+// A portal balance view pins the version and exposes confirmed amounts without revealing internal receipt, payer or adjudication identifiers.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
 import {buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
 import * as sdk from '../dist/index.js'
 
@@ -128,4 +132,85 @@ test('serves the verified selected version through the read-only portal route an
   allow = false
   assert.equal((await route(request())).status, 404)
   assert.equal(observed.length, 2)
+})
+
+test('returns only versioned settlement amounts and distinguishes reimbursement from payment to the clinic', async () => {
+  const {observed, options, setResponse} = fixture()
+  const route = sdk.createVersionedInvoiceBalanceRoute({portalOrigin, gatewayEndpoint, fetch: options.fetch,
+    async resolveSelection(cookie, reference, version) {
+      assert.equal(cookie, 'sid=fixture')
+      if (reference === invoiceReference && version === invoiceVersion) return {...selection, gatewayAccessToken: 'provider-scope-token'}
+    },
+  })
+  const request = (target = url + '&version=' + invoiceVersion) =>
+    new Request(target, {headers: {cookie: 'sid=fixture', 'sec-fetch-site': 'same-origin'}})
+  assert.equal((await route(request(url))).status, 400)
+  assert.equal((await route(request(url + '&version=bad'))).status, 400)
+  assert.equal((await route(request(url + '&version=' + digest('wrong version')))).status, 404)
+  assert.equal(observed.length, 0)
+
+  const pending = {...settlement, ...allocation, receipts: [], invoiceBalanceMinor: 10000,
+    ownerPayableToClinicMinor: 10000, ownerReimbursementBalanceMinor: 8000}
+  setResponse(pending)
+  const before = await (await route(request())).json()
+  assert.deepEqual(before, {...selection, currency: 'USD', mode: 'owner-reimbursement', invoiceBalanceMinor: 10000,
+    ownerReimbursementBalanceMinor: 8000, ...allocation, ownerPayableToClinicMinor: 10000,
+    ownerPaidToClinicMinor: 0, insurerPaidToClinicMinor: 0, ownerReimbursedMinor: 0})
+
+  setResponse({...settlement, ...allocation})
+  const final = await route(request())
+  assert.equal(final.headers.get('cache-control'), 'private, no-store')
+  assert.deepEqual(await final.json(), {...selection, currency: 'USD', mode: 'owner-reimbursement', invoiceBalanceMinor: 0,
+    ownerReimbursementBalanceMinor: 0, ...allocation,
+    ownerPaidToClinicMinor: 10000, insurerPaidToClinicMinor: 0, ownerReimbursedMinor: 8000})
+
+  setResponse({...settlement, ...allocation, mode: 'direct-payment', receipts: [
+    {...receipt, payeeReference: 'org:clinic'},
+    {...receipt, payerReference: 'org:owner', payeeReference: 'org:clinic', amountMinor: 2000,
+      receiptReference: 'provider:owner-payment'},
+  ]})
+  const direct = await (await route(request())).json()
+  assert.equal(direct.ownerPaidToClinicMinor, 2000)
+  assert.equal(direct.insurerPaidToClinicMinor, 8000)
+  assert.equal(direct.ownerReimbursedMinor, 0)
+  for (const key of ['receipts', 'payerReference', 'payeeReference', 'adjudicationReference']) assert.ok(!(key in direct))
+
+  setResponse(settlement)
+  const legacy = await (await route(request())).json()
+  assert.equal(legacy.invoiceBalanceMinor, 0)
+  assert.ok(!('insurerPaidToClinicMinor' in legacy))
+})
+
+test('withholds the versioned balance when the current authorization changes during readback', async () => {
+  const {options} = fixture()
+  let checks = 0
+  const route = sdk.createVersionedInvoiceBalanceRoute({portalOrigin, gatewayEndpoint, fetch: options.fetch,
+    async resolveSelection() {
+      return {...selection, gatewayAccessToken: ++checks === 1 ? 'provider-scope-token' : 'new-scope-token'}
+    },
+  })
+  const withheld = await route(new Request(url + '&version=' + invoiceVersion,
+    {headers: {cookie: 'sid=fixture', 'sec-fetch-site': 'same-origin'}}))
+  assert.equal(withheld.status, 404)
+  assert.deepEqual(await withheld.json(), {error: 'Invoice settlement is unavailable.'})
+})
+
+
+test('loads settlement authority only from the expected deployment-owned portal role', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'invoice-authority-'))
+  t.after(() => rmSync(directory, {recursive: true, force: true}))
+  const path = join(directory, 'authority.cjs')
+  writeFileSync(path, `module.exports = {
+    accessKind: 'indexed', portalOrigin: '${portalOrigin}', gatewayEndpoint: '${gatewayEndpoint}',
+    async resolveSettlementSelection() { return undefined }
+  }`)
+  assert.throws(() => sdk.openConfiguredVersionedInvoiceBalanceRoute('./authority.cjs', 'indexed'), /configuration is invalid/)
+  assert.throws(() => sdk.openConfiguredVersionedInvoiceBalanceRoute(path, 'disclosed'), /configuration is invalid/)
+  assert.equal(typeof sdk.openConfiguredVersionedInvoiceBalanceRoute(path, 'indexed'), 'function')
+  const documentsOnly = join(directory, 'documents-only.cjs')
+  writeFileSync(documentsOnly, `module.exports = {
+    accessKind: 'indexed', portalOrigin: '${portalOrigin}', gatewayEndpoint: '${gatewayEndpoint}',
+    async resolveSelection() { throw new Error('document consent grants must be independent') }
+  }`)
+  assert.throws(() => sdk.openConfiguredVersionedInvoiceBalanceRoute(documentsOnly, 'indexed'), /configuration is invalid/)
 })
