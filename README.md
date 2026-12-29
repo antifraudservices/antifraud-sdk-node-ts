@@ -237,6 +237,22 @@ be atomic for concurrent workers. Use the same proof when registration
 committed but its response was lost. The result contains delivery and proof
 receipts. A payment provider receipt has its own reference and lifecycle.
 
+## Invoice settlement
+
+`AntifraudGatewayClient.readInvoiceSettlement` reads the current balances and
+settled receipt references for the exact invoice version selected by the host.
+A server worker with the separate recording capability can call
+`recordInvoiceSettlementReceipt` with an opaque provider receipt reference.
+The Gateway reads the amount, currency, participants and status from the
+authorized provider. The SDK checks the invoice version and exact receipt
+readback before returning to the caller.
+
+CH and document portals can compose `createInvoiceSettlementRoute` with a
+server-owned session and invoice resolver. The browser sends the invoice
+reference and receives the private balance and receipt projection.
+The host derives the exact authorized version and Gateway token and
+rechecks them before releasing the response. The route serves GET only.
+
 ## Managed wallet and local user presence
 
 [Signing as a registered organization controller](docs/CONTROLLER_SIGNING_CUSTODY.md)
