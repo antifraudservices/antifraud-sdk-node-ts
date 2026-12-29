@@ -1021,6 +1021,30 @@ export class AntifraudGatewayClient {
     return {entries: entries.map(parseFulfillmentRequestSummary), ...(nextCursor ? {nextCursor} : {})}
   }
 
+  /** Resolve the signed invoice's two exact originals under the current index credential. */
+  async readVerifiedIndexedInvoiceRepresentations(artifactId: string): Promise<Readonly<{
+    invoiceReference: string; issuerReference: string; manifestVersion: string; pdfArtifactId: string; ublArtifactId: string
+  }>> {
+    assertSha3_384EvidenceContentId(artifactId)
+    const path = '/v1/document-index/invoices/' + artifactId + '/verification'
+    const response = await this.#requestProtectedDocument(path, 'GET', undefined, 'document disclosure',
+      new URLSearchParams({originals: '1'}))
+    const proof = await readProtectedDocumentJson(response, 4096)
+    const {invoiceReference, issuerReference, manifestVersion, invoiceOriginals} = proof
+    if (proof.status !== 'verified' || proof.artifactId !== artifactId || !isDisclosureReference(invoiceReference)
+      || !isDisclosureReference(issuerReference) || typeof manifestVersion !== 'string'
+      || !invoiceOriginals || typeof invoiceOriginals !== 'object' || Array.isArray(invoiceOriginals)) {
+      throw new Error('The expected verified invoice representations are unavailable.')
+    }
+    const {pdfArtifactId, ublArtifactId} = invoiceOriginals as Record<string, unknown>
+    if (typeof pdfArtifactId !== 'string' || typeof ublArtifactId !== 'string' || pdfArtifactId === ublArtifactId
+      || (pdfArtifactId !== artifactId && ublArtifactId !== artifactId)) {
+      throw new Error('The expected verified invoice representations are unavailable.')
+    }
+    for (const id of [manifestVersion, pdfArtifactId, ublArtifactId]) assertSha3_384EvidenceContentId(id)
+    return {invoiceReference, issuerReference, manifestVersion, pdfArtifactId, ublArtifactId}
+  }
+
   /** Read an original through the current authority of the authenticated index account. */
   async readVerifiedIndexedInvoiceOriginal(selection: IndexedInvoiceOriginalSelection): Promise<OriginalArtifact> {
     const {artifactId, issuerReference, invoiceReference, manifestVersion, representation} = selection

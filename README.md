@@ -237,6 +237,8 @@ Gateway checks both grants and the SDK checks the content identifier.
 
 A trusted healthcare portal can use `readVerifiedIndexedInvoiceOriginal`
 after resolving the authorized invoice version for the current subject.
+Use `readVerifiedIndexedInvoiceRepresentations` on the selected index entry
+to resolve the PDF and UBL identifiers under that same scoped credential.
 Pass the index owner's scoped credential and the selected issuer,
 invoice reference, signed manifest version and original identifier. The
 reader checks the original's media type and bytes and rechecks the current

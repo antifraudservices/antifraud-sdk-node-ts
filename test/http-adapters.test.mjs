@@ -1,4 +1,4 @@
-// Flow contract: authenticate through the Node adapters and verify original confidential document bytes against the content identifier before delivering them to callers. A disclosure verification receipt is bound to the requested original and current recipient connection. The checkout receipt download binds two exact disclosure references and checks the received content identifier. An authorized owner gets an exact signed invoice original only while its issuer proof, version and index authority remain current. A professional reads a verified original through a current exact disclosure.
+// Flow contract: authenticate through the Node adapters and verify original confidential document bytes against the content identifier before delivering them to callers. A disclosure verification receipt is bound to the requested original and current recipient connection. The checkout receipt download binds two exact disclosure references and checks the received content identifier. An authorized owner gets an exact signed invoice original only while its issuer proof, version and index authority remain current. A professional reads a verified original through a current exact disclosure. The index reader rejects a verified pair which omits the selected original.
 import assert from 'node:assert/strict'
 import {createHash, generateKeyPairSync, randomUUID, sign} from 'node:crypto'
 import test from 'node:test'
@@ -743,4 +743,31 @@ test('reads a signed original under the current exact professional disclosure', 
   mode = 'withdraw-during-file'
   await assert.rejects(client.readVerifiedDisclosedInvoiceOriginal(selection), /404/)
   assert.deepEqual(routes, [path + '/verification?representation=1', path + '/file', path + '/verification?representation=1'])
+})
+
+test('discovers the exact PDF and UBL for a verified index entry', async () => {
+  const id = value => buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').update(value).digest())
+  const pdfArtifactId = id('exact pdf')
+  const ublArtifactId = id('exact ubl')
+  const manifestVersion = id('exact manifest')
+  const receipt = {status: 'verified', artifactId: pdfArtifactId, invoiceReference: 'invoice:clinic',
+    issuerReference: 'org:clinic', manifestVersion, invoiceOriginals: {pdfArtifactId, ublArtifactId}}
+  let result = receipt
+  const client = new AntifraudGatewayClient({
+    baseUrl: 'https://gateway.example', bearerCredential: async () => 'authorized-index-reader',
+    fetch: async (url, init) => {
+      const endpoint = new URL(url)
+      assert.equal(endpoint.pathname, '/v1/document-index/invoices/' + pdfArtifactId + '/verification')
+      assert.equal(endpoint.search, '?originals=1')
+      assert.equal(init.headers.authorization, 'Bearer authorized-index-reader')
+      return Response.json(result)
+    },
+  })
+  assert.deepEqual(await client.readVerifiedIndexedInvoiceRepresentations(pdfArtifactId), {
+    invoiceReference: receipt.invoiceReference, issuerReference: receipt.issuerReference, manifestVersion, pdfArtifactId, ublArtifactId,
+  })
+  result = {...receipt, invoiceOriginals: {pdfArtifactId: id('another pdf'), ublArtifactId}}
+  await assert.rejects(client.readVerifiedIndexedInvoiceRepresentations(pdfArtifactId), /expected/)
+  result = {...receipt, invoiceOriginals: {pdfArtifactId, ublArtifactId: pdfArtifactId}}
+  await assert.rejects(client.readVerifiedIndexedInvoiceRepresentations(pdfArtifactId), /expected/)
 })

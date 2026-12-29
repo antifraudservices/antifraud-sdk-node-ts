@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Resolve the exact verified PDF and UBL references for one authorized private index entry.
+
 - Read a signed invoice original through an explicit current professional disclosure and recheck the exact proof and file role after fetching the bytes.
 
 - Read an exact indexed invoice PDF or UBL under current index authority and recheck its issuer, invoice reference and signed manifest after download.
