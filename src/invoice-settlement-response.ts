@@ -17,14 +17,17 @@ type SettlementAllocation = Readonly<{
   ownerPayableToClinicMinor: number
   insurerPayableToClinicMinor: number
 }>
-export type InvoiceSettlement = InvoiceSettlementSelection & Readonly<{
-  adjudicationReference: string
+export type InvoiceSettlementBalance = InvoiceSettlementSelection & Readonly<{
   currency: string
   mode: 'direct-payment' | 'owner-reimbursement'
   invoiceBalanceMinor: number
   ownerReimbursementBalanceMinor: number
-  receipts: readonly SettlementReceipt[]
 }> & (SettlementAllocation | Partial<Record<keyof SettlementAllocation, never>>)
+
+export type InvoiceSettlement = InvoiceSettlementBalance & Readonly<{
+  adjudicationReference: string
+  receipts: readonly SettlementReceipt[]
+}>
 
 export const invoiceSettlementReceiptReference = /^[^\s\p{Cc}]{1,256}$/u
 
@@ -38,15 +41,11 @@ export function parseInvoiceSettlement(
   expected: InvoiceSettlementSelection, payload: Record<string, unknown>,
 ): InvoiceSettlement {
   const {invoiceReference, invoiceVersion} = expected
-  const {adjudicationReference, currency, mode, invoiceBalanceMinor, ownerReimbursementBalanceMinor, receipts} = payload
-  if (payload.invoiceReference !== invoiceReference || payload.invoiceVersion !== invoiceVersion ||
-    !isReference(adjudicationReference) || typeof currency !== 'string' || !/^[A-Z]{3}$/u.test(currency) ||
-    (mode !== 'direct-payment' && mode !== 'owner-reimbursement') ||
-    !isMinor(invoiceBalanceMinor) || !isMinor(ownerReimbursementBalanceMinor) ||
-    (mode === 'direct-payment' && ownerReimbursementBalanceMinor !== 0) ||
-    !Array.isArray(receipts) || receipts.length > 64) throw invalid()
+  const balance = parseInvoiceSettlementBalance(expected, payload)
+  const {currency} = balance
+  const {adjudicationReference, receipts} = payload
+  if (!isReference(adjudicationReference) || !Array.isArray(receipts) || receipts.length > 64) throw invalid()
 
-  assertSha3_384EvidenceContentId(invoiceVersion)
   const seen = new Set<string>()
   const checked = receipts.map((receipt: unknown): SettlementReceipt => {
     if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) throw invalid()
@@ -61,9 +60,26 @@ export function parseInvoiceSettlement(
     return {invoiceReference, invoiceVersion, adjudicationReference, receiptReference, payerReference,
       payeeReference, amountMinor, currency, status}
   })
-  const settlement: Omit<InvoiceSettlement, keyof SettlementAllocation> = {
-    invoiceReference, invoiceVersion, adjudicationReference, currency, mode,
-    invoiceBalanceMinor, ownerReimbursementBalanceMinor, receipts: checked}
+  return {...balance, adjudicationReference, receipts: checked}
+}
+
+export function parseRegisteredInvoiceSettlementBalance(expected: InvoiceSettlementSelection, payload: Record<string, unknown>) {
+  const balance = parseInvoiceSettlementBalance(expected, payload)
+  if (balance.invoiceTotalMinor === undefined || Object.keys(payload).length !== Object.keys(balance).length) throw invalid()
+  return balance
+}
+
+function parseInvoiceSettlementBalance(expected: InvoiceSettlementSelection,
+  payload: Record<string, unknown>): InvoiceSettlementBalance {
+  const {invoiceReference, invoiceVersion} = expected
+  const {currency, mode, invoiceBalanceMinor, ownerReimbursementBalanceMinor} = payload
+  if (payload.invoiceReference !== invoiceReference || payload.invoiceVersion !== invoiceVersion ||
+    typeof currency !== 'string' || !/^[A-Z]{3}$/u.test(currency) ||
+    (mode !== 'direct-payment' && mode !== 'owner-reimbursement') ||
+    !isMinor(invoiceBalanceMinor) || !isMinor(ownerReimbursementBalanceMinor) ||
+    (mode === 'direct-payment' && ownerReimbursementBalanceMinor !== 0)) throw invalid()
+  assertSha3_384EvidenceContentId(invoiceVersion)
+  const settlement: InvoiceSettlementBalance = {invoiceReference, invoiceVersion, currency, mode, invoiceBalanceMinor, ownerReimbursementBalanceMinor}
   const {invoiceTotalMinor, ownerResponsibilityMinor, insurerResponsibilityMinor,
     ownerPayableToClinicMinor, insurerPayableToClinicMinor} = payload
   if ([invoiceTotalMinor, ownerResponsibilityMinor, insurerResponsibilityMinor,

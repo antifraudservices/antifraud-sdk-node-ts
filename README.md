@@ -323,6 +323,24 @@ reference and receives the private balance and receipt projection.
 The host derives the exact authorized version and Gateway token and
 rechecks them before releasing the response. The route serves GET only.
 
+For registered settlement reads, use
+`AntifraudGatewayClient.readRegisteredInvoiceSettlement` with registered
+custody and the exact signed invoice version. The client sends the
+`read-invoice-settlement` Communication over encrypted POST and verifies the
+Gateway reply's request, thread, operation and invoice version. The result
+requires a complete allocation and excludes provider receipt identities.
+
+A deployment-owned authority can supply
+`resolveSettlementCommunication(cookie, selection)` to
+`openConfiguredVersionedInvoiceBalanceRoute`. The selection comes from the
+separately authorized `resolveSettlementSelection`. Configure both using
+the current settlement assignment and its registered Gateway custody.
+The same-origin browser route still serves GET. From the BFF to the Gateway,
+the registered profile uses only encrypted POST. A configured authority that
+declines custody returns an unavailable balance without attempting the
+compatibility GET. Enable the Gateway's registered settlement profile only
+after every required BFF reader uses this transport.
+
 When the Gateway supplies an adjudicated allocation, both reads and receipt
 recording return the total, owner and insurer responsibilities, and each
 party's outstanding payment to the clinic in currency minor units. For
