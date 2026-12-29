@@ -1,4 +1,4 @@
-// Flow contract: authenticate through the Node adapters and verify original confidential document bytes against the content identifier before delivering them to callers. A disclosure verification receipt is bound to the requested original and current recipient connection. The checkout receipt download binds two exact disclosure references and checks the received content identifier. An authorized owner gets an exact signed invoice original only while its issuer proof, version and index authority remain current. A professional reads a verified original through a current exact disclosure. The index reader rejects a verified pair which omits the selected original.
+// Flow contract: authenticate through the Node adapters and verify original confidential document bytes against the content identifier before delivering them to callers. A disclosure verification receipt is bound to the requested original and current recipient connection. The checkout receipt download binds two exact disclosure references and checks the received content identifier. An authorized owner gets an exact signed invoice original only while its issuer proof, version and index authority remain current. A professional reads a verified original through a current exact disclosure. The index reader rejects a verified pair which omits the selected original. A buyer receipt must match the exact indexed pair and remain authorized throughout download.
 import assert from 'node:assert/strict'
 import {createHash, generateKeyPairSync, randomUUID, sign} from 'node:crypto'
 import test from 'node:test'
@@ -665,6 +665,49 @@ test('requests and verifies an exact checkout receipt using both disclosure iden
   body = Buffer.from('replaced')
   await assert.rejects(client.readDisclosedCheckoutReceipt(pdf, ubl), /content identifier|content id|digest/i)
   await assert.rejects(client.readDisclosedCheckoutReceipt(pdf, pdf), /distinct/)
+})
+
+test('reads the buyer checkout receipt through the exact signed invoice pair', async () => {
+  const bytes = Buffer.from('{"invoiceReference":"license-invoice"}\n')
+  const id = value => buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').update(value).digest())
+  const selection = {artifactId: id('pdf'), invoiceReference: 'license-invoice',
+    issuerReference: 'org:issuer', manifestVersion: id('manifest')}
+  const receiptId = id(bytes)
+  const proof = {status: 'verified', ...selection, invoiceOriginals: {pdfArtifactId: selection.artifactId, ublArtifactId: id('ubl')},
+    checkoutReceiptArtifactId: receiptId}
+  const verificationPath = '/v1/document-index/invoices/' + selection.artifactId + '/verification?originals=1'
+  const artifactPath = '/v1/confidential-artifacts/' + receiptId
+  let mode = 'valid'
+  const requests = []
+  const client = new AntifraudGatewayClient({baseUrl: 'https://gateway.example.test',
+    bearerCredential: async () => 'buyer-token',
+    fetch: async (url, init) => {
+      const endpoint = new URL(url)
+      const route = endpoint.pathname + endpoint.search
+      requests.push(route)
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer buyer-token')
+      if (route === artifactPath) {
+        if (mode === 'changed-during-read') mode = 'wrong-version'
+        return new Response(mode === 'changed-bytes' ? Buffer.from('{}') : bytes,
+          {headers: {'content-type': 'application/json', 'content-disposition': 'attachment; filename="receipt.json"'}})
+      }
+      assert.equal(route, verificationPath)
+      return Response.json({...proof,
+        ...(mode === 'wrong-version' ? {manifestVersion: id('wrong')} : {}),
+        ...(mode === 'unbound' ? {checkoutReceiptArtifactId: undefined} : {}),
+      })
+    },
+  })
+  assert.deepEqual(await client.readVerifiedIndexedInvoiceCheckoutReceipt(selection), {
+    mediaType: 'application/json', fileName: 'receipt.json', bytes,
+  })
+  assert.deepEqual(requests, [verificationPath, artifactPath, verificationPath])
+  for (const invalid of ['wrong-version', 'unbound', 'changed-bytes', 'changed-during-read']) {
+    requests.length = 0
+    mode = invalid
+    await assert.rejects(client.readVerifiedIndexedInvoiceCheckoutReceipt(selection))
+    if (invalid === 'wrong-version' || invalid === 'unbound') assert.deepEqual(requests, [verificationPath])
+  }
 })
 
 test('returns the exact indexed invoice PDF only for the expected current issuer proof', async () => {

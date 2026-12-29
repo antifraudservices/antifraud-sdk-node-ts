@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read the buyer checkout receipt for an exact signed indexed invoice. Check its content identifier and recheck the invoice association before returning bytes.
+
 - Send the exact signed invoice version on protected settlement reads and receipt writes so the Gateway can deny stale versions before consulting the provider.
 
 ## 0.7.0 - 2026-12-29
