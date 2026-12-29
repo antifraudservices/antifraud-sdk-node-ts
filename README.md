@@ -250,6 +250,14 @@ For a professional who has received an exact disclosure, use
 credential, the expected grant, signed manifest version and file role.
 It rechecks the same disclosure and proof before returning the original.
 
+Both portals can compose `createVerifiedInvoicePdfRoute` for the download.
+The browser sends a same-origin GET with one opaque `invoice` reference.
+The host resolves the portal session and selected subject, then returns an
+`indexed` or `disclosed` selection from its trusted records with a scoped
+Gateway token. Resolve the same binding again before sending the private
+attachment. This preserves the independent authority of the portal session
+and the Antifraud index or disclosure throughout the download.
+
 `deliverSignedInvoicePair` combines exact PDF and UBL delivery with the seller's
 authorized Gateway issuance workflow. Configure the same approved invoice and
 recipient in the delivery binding and the Gateway issuance resolver. The

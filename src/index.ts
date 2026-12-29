@@ -38,3 +38,4 @@ export * from './invoice-upload.js'
 
 export * from './issued-invoice-pair-delivery.js'
 export * from './invoice-settlement-route.js'
+export * from './invoice-pdf-route.js'
