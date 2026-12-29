@@ -364,8 +364,14 @@ export type IndexedInvoiceOriginalSelection = Readonly<{
   representation: 'invoice-pdf' | 'invoice-ubl'
 }>
 
-const indexedInvoiceMediaType = {'invoice-pdf': 'application/pdf', 'invoice-ubl': 'application/xml'} as const
-const indexedInvoiceOriginalLimit = 2 * 1024 * 1024
+export type DisclosedInvoiceOriginalSelection = Readonly<{
+  grant: Pick<DocumentDisclosure, 'id' | 'artifactId'>
+  manifestVersion: string
+  representation: IndexedInvoiceOriginalSelection['representation']
+}>
+
+const invoiceOriginalMediaType = {'invoice-pdf': 'application/pdf', 'invoice-ubl': 'application/xml'} as const
+const invoiceOriginalLimit = 2 * 1024 * 1024
 
 const disclosurePath = '/v1/document-disclosures'
 const disclosureIdentifier = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
@@ -731,6 +737,29 @@ export class AntifraudGatewayClient {
     return readVerifiedArtifact(response, artifactId, maximumBytes)
   }
 
+  /** Read one signed original under a currently authorized disclosure, including professional access. */
+  async readVerifiedDisclosedInvoiceOriginal(selection: DisclosedInvoiceOriginalSelection): Promise<OriginalArtifact> {
+    const {manifestVersion, representation} = selection
+    const grant = {id: selection.grant.id, artifactId: selection.grant.artifactId}
+    assertSha3_384EvidenceContentId(manifestVersion)
+    if (representation !== 'invoice-pdf' && representation !== 'invoice-ubl') {
+      throw new TypeError('A signed invoice representation is required.')
+    }
+    const verify = async () => {
+      const proof = await this.checkDisclosedInvoiceProof(grant, true)
+      if (proof.status !== 'verified' || proof.manifestVersion !== manifestVersion || proof.representation !== representation) {
+        throw new Error('The expected disclosed invoice proof is unavailable.')
+      }
+    }
+    await verify()
+    const original = await this.readDisclosedArtifact(grant, invoiceOriginalLimit)
+    if (original.mediaType !== invoiceOriginalMediaType[representation]) {
+      throw new Error('The disclosed invoice original has an unexpected media type.')
+    }
+    await verify()
+    return original
+  }
+
   /** Read separate checkout evidence under the same installation's two live invoice grants. */
   async readDisclosedCheckoutReceipt(pdfGrant: string, ublGrant: string): Promise<OriginalArtifact> {
     requireDisclosureIdentifier(pdfGrant)
@@ -1012,11 +1041,11 @@ export class AntifraudGatewayClient {
     }
     await verify()
     const response = await this.#requestProtectedDocument(path + '/file', 'GET')
-    if (response.headers.get('content-type') !== indexedInvoiceMediaType[representation]) {
+    if (response.headers.get('content-type') !== invoiceOriginalMediaType[representation]) {
       await response.body?.cancel().catch(() => undefined)
       throw new Error('The indexed invoice original has an unexpected media type.')
     }
-    const original = await readVerifiedArtifact(response, artifactId, indexedInvoiceOriginalLimit)
+    const original = await readVerifiedArtifact(response, artifactId, invoiceOriginalLimit)
     await verify()
     return original
   }

@@ -243,6 +243,10 @@ reader checks the original's media type and bytes and rechecks the current
 Gateway proof after fetching the file. The healthcare portal still
 rechecks its own subject binding before responding. A downstream FHIR Invoice
 projection can link to that evidence without repurposing its signature.
+For a professional who has received an exact disclosure, use
+`readVerifiedDisclosedInvoiceOriginal` with the professional's own scoped
+credential, the expected grant, signed manifest version and file role.
+It rechecks the same disclosure and proof before returning the original.
 
 `deliverSignedInvoicePair` combines exact PDF and UBL delivery with the seller's
 authorized Gateway issuance workflow. Configure the same approved invoice and

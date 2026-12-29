@@ -1,4 +1,4 @@
-// Flow contract: authenticate through the Node adapters and verify original confidential document bytes against the content identifier before delivering them to callers. A disclosure verification receipt is bound to the requested original and current recipient connection. The checkout receipt download binds two exact disclosure references and checks the received content identifier. An authorized owner gets an exact signed invoice original only while its issuer proof, version and index authority remain current.
+// Flow contract: authenticate through the Node adapters and verify original confidential document bytes against the content identifier before delivering them to callers. A disclosure verification receipt is bound to the requested original and current recipient connection. The checkout receipt download binds two exact disclosure references and checks the received content identifier. An authorized owner gets an exact signed invoice original only while its issuer proof, version and index authority remain current. A professional reads a verified original through a current exact disclosure.
 import assert from 'node:assert/strict'
 import {createHash, generateKeyPairSync, randomUUID, sign} from 'node:crypto'
 import test from 'node:test'
@@ -709,4 +709,38 @@ test('returns the exact indexed invoice PDF only for the expected current issuer
   const sent = requested.length
   await assert.rejects(client.readVerifiedIndexedInvoiceOriginal({...binding, artifactId: '../foreign'}))
   assert.equal(requested.length, sent)
+})
+
+test('reads a signed original under the current exact professional disclosure', async () => {
+  const bytes = Buffer.from('%PDF-1.4\nOriginal disclosed to an authorized clinician\n%%EOF')
+  const id = value => buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').update(value).digest())
+  const grant = {id: randomUUID(), artifactId: id(bytes)}
+  const selection = {grant, manifestVersion: id('signed clinic proof'), representation: 'invoice-pdf'}
+  const receipt = {status: 'verified', artifactId: grant.artifactId,
+    manifestVersion: selection.manifestVersion, representation: selection.representation}
+  const routes = []
+  let mode = 'valid'
+  const client = new AntifraudGatewayClient({
+    baseUrl: 'https://gateway.example', bearerCredential: async () => 'clinician-delegated-account',
+    fetch: async (url, init) => {
+      const endpoint = new URL(url)
+      routes.push(endpoint.pathname + endpoint.search)
+      assert.equal(init.headers.authorization, 'Bearer clinician-delegated-account')
+      if (endpoint.pathname.endsWith('/file')) {
+        if (mode === 'withdraw-during-file') mode = 'withdrawn'
+        return new Response(bytes, {headers: {'content-type': 'application/pdf'}})
+      }
+      if (mode === 'withdrawn') return Response.json({}, {status: 404})
+      return Response.json(mode === 'different-role' ? {...receipt, representation: 'invoice-ubl'} : receipt)
+    },
+  })
+  assert.deepEqual(Buffer.from((await client.readVerifiedDisclosedInvoiceOriginal(selection)).bytes), bytes)
+  const path = '/v1/document-disclosures/' + grant.id
+  assert.deepEqual(routes.splice(0), [path + '/verification?representation=1', path + '/file', path + '/verification?representation=1'])
+  mode = 'different-role'
+  await assert.rejects(client.readVerifiedDisclosedInvoiceOriginal(selection), /expected/)
+  assert.deepEqual(routes.splice(0), [path + '/verification?representation=1'])
+  mode = 'withdraw-during-file'
+  await assert.rejects(client.readVerifiedDisclosedInvoiceOriginal(selection), /404/)
+  assert.deepEqual(routes, [path + '/verification?representation=1', path + '/file', path + '/verification?representation=1'])
 })
