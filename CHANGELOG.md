@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retrieve the separate checkout receipt through two scoped invoice disclosures and verify its returned content identifier.
+
 - Send an explicitly bound sandbox checkout receipt as a distinct exact JSON attachment after both issued invoice originals. Retain deterministic delivery references across retries.
 
 - Read protected invoice settlements through the exact-version Node client and a same-origin portal route. Record a provider receipt by its opaque reference through the separately authorized worker path.

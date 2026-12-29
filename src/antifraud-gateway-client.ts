@@ -720,6 +720,21 @@ export class AntifraudGatewayClient {
     return readVerifiedArtifact(response, artifactId, maximumBytes)
   }
 
+  /** Read separate checkout evidence under the same installation's two live invoice grants. */
+  async readDisclosedCheckoutReceipt(pdfGrant: string, ublGrant: string): Promise<OriginalArtifact> {
+    requireDisclosureIdentifier(pdfGrant)
+    requireDisclosureIdentifier(ublGrant)
+    if (pdfGrant === ublGrant) throw new TypeError('The invoice originals require distinct disclosure identifiers.')
+    const response = await this.#requestProtectedDocument(`${disclosurePath}/${pdfGrant}/checkout-receipt`,
+      'GET', undefined, 'document disclosure', new URLSearchParams({ubl: ublGrant}))
+    const artifactId = response.headers.get('x-antifraud-content-id')
+    if (!artifactId || response.headers.get('content-type') !== 'application/json') {
+      await response.body?.cancel().catch(() => undefined)
+      throw new Error('The Gateway checkout receipt requires a JSON attachment and content identifier.')
+    }
+    return readVerifiedArtifact(response, artifactId, 4096)
+  }
+
   async checkDisclosedInvoiceProof(entry: Pick<DocumentDisclosure, 'id' | 'artifactId'>, includeRepresentation = false): Promise<DisclosedInvoiceProofReceipt> {
     const {id, artifactId} = entry
     requireDisclosureIdentifier(id)
