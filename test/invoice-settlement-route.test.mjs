@@ -2,6 +2,7 @@
 // New Gateways return a complete, internally consistent allocation. A legacy balance-only response remains readable without assuming either party's responsibility.
 // A portal balance view pins the version and exposes confirmed amounts without revealing internal receipt, payer or adjudication identifiers.
 // The client requests the exact signed version on the wire before the Gateway reads or records a receipt.
+// The registered balance route uses only signed encrypted Gateway POST and withholds a reply with a substituted correlation, invoice version, or extra private fields.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -219,4 +220,68 @@ test('loads settlement authority only from the expected deployment-owned portal 
     async resolveSelection() { throw new Error('document consent grants must be independent') }
   }`)
   assert.throws(() => sdk.openConfiguredVersionedInvoiceBalanceRoute(documentsOnly, 'indexed'), /configuration is invalid/)
+})
+
+
+test('reads versioned amounts through registered settlement custody and never falls back to Gateway GET', async () => {
+  const {receipts, adjudicationReference: _privateReference, ...publicSettlement} = {...settlement, ...allocation}
+  const requests = []
+  const encryptedRequest = 'seal.key.iv.payload.tag'
+  const encryptedReply = 'reply.key.iv.payload.tag'
+  let sealed
+  let reply = {}
+  let resultBalance = publicSettlement
+  let authorized = true
+  const custody = {
+    async seal(message) {
+      sealed = message
+      const [{id: communicationId, relationships}] = message.body.data
+      assert.equal(relationships.operationDocument.data.id, message.attachments[0].id)
+      assert.deepEqual(message.attachments[0].data.json.data, [{type: 'Invoice', id: invoiceReference,
+        meta: {request: {method: 'GET', operation: 'read-invoice-settlement'}, manifestVersion: invoiceVersion}}])
+      assert.ok(communicationId)
+      return encryptedRequest
+    },
+    async openVerifiedReply(value) {
+      assert.equal(value, encryptedReply)
+      return {inReplyTo: sealed.id, threadId: sealed.thid,
+        results: [{communicationId: sealed.body.data[0].id, settlement: resultBalance}], ...reply}
+    },
+  }
+  const route = sdk.createVersionedInvoiceBalanceRoute({portalOrigin, gatewayEndpoint,
+    async resolveSelection() {return {...selection, gatewayAccessToken: 'settlement-only-token'}},
+    async resolveSettlementCommunication(cookie, selected) {
+      assert.equal(cookie, 'sid=fixture')
+      assert.deepEqual(selected, {...selection, gatewayAccessToken: 'settlement-only-token'})
+      return authorized ? custody : undefined
+    },
+    async fetch(input, init) {
+      requests.push([new URL(input).pathname, init.method])
+      assert.equal(init.headers.authorization, 'Bearer settlement-only-token')
+      assert.deepEqual(JSON.parse(init.body), {request: encryptedRequest})
+      return new URL(input).pathname.endsWith('/_result')
+        ? Response.json({response: encryptedReply}) : new Response(null, {status: 202})
+    },
+  })
+  const request = () => new Request(url + '&version=' + invoiceVersion,
+    {headers: {cookie: 'sid=fixture', 'sec-fetch-site': 'same-origin'}})
+  const result = await route(request())
+  assert.equal(result.status, 200)
+  assert.deepEqual(await result.json(), {...publicSettlement, ownerPaidToClinicMinor: 10000,
+    insurerPaidToClinicMinor: 0, ownerReimbursedMinor: 8000})
+  const wire = [['/v1/didcomm/communications', 'POST'], ['/v1/didcomm/communications/_result', 'POST']]
+  assert.deepEqual(requests, wire)
+  reply = {inReplyTo: 'another-request'}
+  assert.equal((await route(request())).status, 502)
+  reply = {results: [{communicationId: 'not-our-communication', settlement: publicSettlement}]}
+  assert.equal((await route(request())).status, 502)
+  reply = {}
+  for (const invalid of [{...publicSettlement, invoiceVersion: digest('other signed version')},
+    {...publicSettlement, receipts}, {...publicSettlement, ownerResponsibilityMinor: 9999}]) {
+    resultBalance = invalid
+    assert.equal((await route(request())).status, 502)
+  }
+  authorized = false
+  assert.equal((await route(request())).status, 404)
+  assert.deepEqual(requests, Array.from({length: 6}, () => wire).flat())
 })

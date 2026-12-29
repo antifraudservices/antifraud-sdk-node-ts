@@ -25,9 +25,13 @@ export function invoiceDisclosureDiscoveryMessage(cursor?: string) {
     request: {method: 'GET', operation: 'discover-disclosed-invoices'}})
 }
 
+export function invoiceSettlementMessage(invoiceReference: string, manifestVersion: string) {
+  return invoiceMessage(invoiceReference, {manifestVersion, request: {method: 'GET', operation: 'read-invoice-settlement'}}, 'Invoice')
+}
+
 function invoiceMessage(artifactId: string, meta: Readonly<{request: Readonly<{method: 'GET'; operation: string}>;
   manifestVersion?: string; grantId?: string; ublGrantId?: string; representation?: InvoiceCommunicationRepresentation;
-  offset?: number; cursor?: string}>) {
+  offset?: number; cursor?: string}>, type: 'DigitalDocument' | 'Invoice' = 'DigitalDocument') {
   const id = randomUUID()
   const communicationId = randomUUID()
   const attachmentId = randomUUID()
@@ -38,7 +42,7 @@ function invoiceMessage(artifactId: string, meta: Readonly<{request: Readonly<{m
       operationDocument: {data: {type: 'Attachment', id: attachmentId}},
     }}]},
     attachments: [{id: attachmentId, media_type: 'application/vnd.api+json', data: {json: {data: [{
-      type: 'DigitalDocument', id: artifactId, meta,
+      type, id: artifactId, meta,
     }]}}}],
   } as const
 }
@@ -61,11 +65,15 @@ function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
-export function correlateInvoiceVerificationReply(payload: unknown, messageId: string, threadId: string, communicationId: string) {
+export function correlateInvoiceCommunicationReply(payload: unknown, messageId: string, threadId: string,
+  communicationId: string, resultField: 'receipt' | 'settlement') {
   if (object(payload) && payload.inReplyTo === messageId && payload.threadId === threadId
     && Array.isArray(payload.results) && payload.results.length === 1) {
     const [result] = payload.results
-    if (object(result) && result.communicationId === communicationId && object(result.receipt)) return result.receipt
+    if (object(result) && result.communicationId === communicationId) {
+      const value = result[resultField]
+      if (object(value)) return value
+    }
   }
   throw new Error('The expected invoice verification reply is unavailable.')
 }

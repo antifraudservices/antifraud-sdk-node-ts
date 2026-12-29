@@ -2,7 +2,7 @@ import {createRequire} from 'node:module'
 import {isAbsolute} from 'node:path'
 import {assertSha3_384EvidenceContentId} from 'antifraud-data-utils-ts'
 import {AntifraudGatewayClient, fulfillmentRequestShape, GatewayProtectedRequestError,
-  type InvoiceSettlement, type InvoiceSettlementSelection} from './antifraud-gateway-client.js'
+  type InvoiceSettlementBalance, type InvoiceSettlementSelection, type RegisteredInvoiceCommunication} from './antifraud-gateway-client.js'
 
 type AuthorizedInvoiceSelection = InvoiceSettlementSelection & Readonly<{gatewayAccessToken: string}>
 type Configuration = Readonly<{
@@ -12,9 +12,12 @@ type Configuration = Readonly<{
   allowLoopbackTest?: boolean
   fetch?: typeof fetch
 }>
+type SettlementCustody = Readonly<{
+  resolveSettlementCommunication?(cookie: string, selection: AuthorizedInvoiceSelection): Promise<RegisteredInvoiceCommunication | undefined>
+}>
 type VersionedConfiguration = Omit<Configuration, 'resolveSelection'> & Readonly<{
   resolveSelection(cookie: string, invoiceReference: string, version: string): Promise<AuthorizedInvoiceSelection | undefined>
-}>
+}> & SettlementCustody
 
 const respond = (body: object, status: number) => Response.json(body, {
   status, headers: {'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff'},
@@ -45,7 +48,8 @@ export function openConfiguredVersionedInvoiceBalanceRoute(authorityPath: string
     accessKind: 'indexed' | 'disclosed'
     resolveSettlementSelection: VersionedConfiguration['resolveSelection']
   }
-  if (authority?.accessKind !== accessKind || typeof authority.resolveSettlementSelection !== 'function') {
+  if (authority?.accessKind !== accessKind || typeof authority.resolveSettlementSelection !== 'function'
+    || (authority.resolveSettlementCommunication !== undefined && typeof authority.resolveSettlementCommunication !== 'function')) {
     throw new Error('Invoice settlement portal configuration is invalid.')
   }
   return createVersionedInvoiceBalanceRoute({
@@ -53,10 +57,13 @@ export function openConfiguredVersionedInvoiceBalanceRoute(authorityPath: string
     gatewayEndpoint: authority.gatewayEndpoint,
     allowLoopbackTest: authority.allowLoopbackTest === true,
     resolveSelection: authority.resolveSettlementSelection.bind(authority),
+    ...(authority.resolveSettlementCommunication && {
+      resolveSettlementCommunication: authority.resolveSettlementCommunication.bind(authority),
+    }),
   })
 }
 
-function createSettlementReadRoute(config: Configuration, versioned: boolean) {
+function createSettlementReadRoute(config: Configuration & SettlementCustody, versioned: boolean) {
   const portal = new URL(config.portalOrigin)
   const gateway = new URL(config.gatewayEndpoint)
   const loopback = config.allowLoopbackTest === true && process.env.NODE_ENV === 'test'
@@ -92,9 +99,13 @@ function createSettlementReadRoute(config: Configuration, versioned: boolean) {
       if (!selected?.gatewayAccessToken || selected.invoiceReference !== reference
         || (versioned && selected.invoiceVersion !== version)) return unavailable()
       const {invoiceReference, invoiceVersion, gatewayAccessToken} = selected
+      const selectedVersion = {invoiceReference, invoiceVersion}
+      const invoiceCommunication = await config.resolveSettlementCommunication?.(cookie, {...selectedVersion, gatewayAccessToken})
+      if (config.resolveSettlementCommunication && !invoiceCommunication) return unavailable()
       const client = new AntifraudGatewayClient({baseUrl: gateway.origin, bearerCredential: async () => gatewayAccessToken,
-        allowLocalTestEndpoint: loopback, ...(config.fetch ? {fetch: config.fetch} : {})})
-      const result = await client.readInvoiceSettlement({invoiceReference, invoiceVersion})
+        ...(invoiceCommunication && {invoiceCommunication}), allowLocalTestEndpoint: loopback, ...(config.fetch ? {fetch: config.fetch} : {})})
+      const result = invoiceCommunication
+        ? await client.readRegisteredInvoiceSettlement(selectedVersion) : await client.readInvoiceSettlement(selectedVersion)
       const current = await config.resolveSelection(cookie, reference, version)
       if (!current || current.invoiceReference !== invoiceReference || current.invoiceVersion !== invoiceVersion ||
         current.gatewayAccessToken !== gatewayAccessToken) return unavailable()
@@ -106,7 +117,7 @@ function createSettlementReadRoute(config: Configuration, versioned: boolean) {
   }
 }
 
-function invoiceBalance(result: InvoiceSettlement) {
+function invoiceBalance(result: InvoiceSettlementBalance) {
   const {invoiceReference, invoiceVersion, currency, mode, invoiceBalanceMinor, ownerReimbursementBalanceMinor,
     invoiceTotalMinor, ownerResponsibilityMinor, insurerResponsibilityMinor, ownerPayableToClinicMinor,
     insurerPayableToClinicMinor} = result

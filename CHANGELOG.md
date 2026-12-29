@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read exact invoice settlement amounts through registered encrypted Communications and reuse that transport in the versioned balance BFF.
+
 ## 0.9.1 - 2026-12-29
 
 - Accept EUR in the verified UBL draft projection, including the zero-payable sandbox licence invoice. Require consistent currency and exact line and payable amounts.

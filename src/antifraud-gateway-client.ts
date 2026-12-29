@@ -1,8 +1,8 @@
-import {invoiceSettlementReceiptReference, parseInvoiceSettlement, type InvoiceSettlementSelection} from './invoice-settlement-response.js'
-export type {InvoiceSettlement, InvoiceSettlementSelection} from './invoice-settlement-response.js'
+import {invoiceSettlementReceiptReference, parseInvoiceSettlement, parseRegisteredInvoiceSettlementBalance, type InvoiceSettlementSelection} from './invoice-settlement-response.js'
+export type {InvoiceSettlement, InvoiceSettlementBalance, InvoiceSettlementSelection} from './invoice-settlement-response.js'
 import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
-import {correlateInvoiceVerificationReply, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage,
+import {correlateInvoiceCommunicationReply, invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage,
   maximumInvoiceCommunicationEnvelopeBytes, requireEncryptedInvoiceCommunication,
   readInvoiceOriginalChunk, invoiceCommunicationChunkSize, type InvoiceCommunicationRepresentation,
   type RegisteredInvoiceCommunication} from './invoice-verification-communication.js'
@@ -751,7 +751,7 @@ export class AntifraudGatewayClient {
     if (this.#invoiceCommunication) {
       const prepared = await this.#prepareInvoiceCommunication(invoiceDisclosureDiscoveryMessage(cursor))
       await prepared.submit()
-      page = (await prepared.readReply()).receipt
+      page = (await prepared.readReply()).result
     } else {
       const query = new URLSearchParams({page: '1'})
       if (cursor !== undefined) query.set('cursor', cursor)
@@ -845,7 +845,7 @@ export class AntifraudGatewayClient {
       const prepared = await this.prepareDisclosedInvoiceVerification(entry)
       try {
         await prepared.submit()
-        const reply = (await prepared.readReply()).receipt
+        const reply = (await prepared.readReply()).result
         const {artifactId: returnedId, manifestVersion, status, representation, acceptedFulfillmentOriginals} = reply
         receipt = {artifactId: returnedId, manifestVersion, status, ...(includeRepresentation ? {representation} : {}),
           ...(acceptedFulfillmentOriginals === undefined ? {} : {acceptedFulfillmentOriginals})}
@@ -1157,10 +1157,11 @@ export class AntifraudGatewayClient {
     if (manifestVersion !== undefined) assertSha3_384EvidenceContentId(manifestVersion)
     const prepared = await this.#prepareInvoiceCommunication(invoiceVerificationMessage(artifactId, manifestVersion))
     return {submit: prepared.submit, readReply: async () =>
-      this.#parseIndexedInvoiceRepresentations((await prepared.readReply()).receipt, artifactId, manifestVersion)}
+      this.#parseIndexedInvoiceRepresentations((await prepared.readReply()).result, artifactId, manifestVersion)}
   }
 
-  async #prepareInvoiceCommunication(message: ReturnType<typeof invoiceVerificationMessage>) {
+  async #prepareInvoiceCommunication(message: ReturnType<typeof invoiceVerificationMessage>,
+    resultField: 'receipt' | 'settlement' = 'receipt') {
     const communication = this.#invoiceCommunication
     if (!communication) throw new Error('Registered invoice Communications are unavailable.')
     this.#requireProtectedEndpoint(invoiceCommunicationPath, 'invoice verification')
@@ -1181,7 +1182,7 @@ export class AntifraudGatewayClient {
         const wrapper = await readProtectedDocumentJson(response, maximumInvoiceCommunicationEnvelopeBytes + 32)
         if (Object.keys(wrapper).length !== 1) throw new Error('The expected invoice verification reply is unavailable.')
         const reply = await communication.openVerifiedReply(requireEncryptedInvoiceCommunication(wrapper.response))
-        return {reply, communicationId, receipt: correlateInvoiceVerificationReply(reply, id, thid, communicationId)}
+        return {reply, communicationId, result: correlateInvoiceCommunicationReply(reply, id, thid, communicationId, resultField)}
       },
     }
   }
@@ -1206,7 +1207,7 @@ export class AntifraudGatewayClient {
     assertSha3_384EvidenceContentId(artifactId)
     const prepared = await this.#prepareInvoiceCommunication(invoiceVerificationMessage(artifactId))
     await prepared.submit()
-    const {receipt} = await prepared.readReply()
+    const {result: receipt} = await prepared.readReply()
     const {invoiceReference, issuerReference, manifestVersion, checkoutReceiptArtifactId} =
       this.#parseIndexedInvoiceRepresentations(receipt, artifactId)
     const {verifiedOriginals, fulfillmentOriginals, acceptedFulfillmentOriginals} = receipt
@@ -1294,7 +1295,7 @@ export class AntifraudGatewayClient {
       const prepared = await this.#prepareInvoiceCommunication(message({representation, offset}))
       await prepared.submit()
       const result = await prepared.readReply()
-      const selected = originalFromProof(result.receipt)
+      const selected = originalFromProof(result.result)
       if (!selected || (originalId !== undefined && originalId !== selected)) {
         throw new Error('The expected verified invoice original is unavailable.')
       }
@@ -1369,6 +1370,19 @@ export class AntifraudGatewayClient {
 
   async readInvoiceSettlement(selection: InvoiceSettlementSelection) {
     return this.#exchangeInvoiceSettlement(selection)
+  }
+
+  /** Read version-pinned totals through registered custody without accessing provider receipts. */
+  async readRegisteredInvoiceSettlement(selection: InvoiceSettlementSelection) {
+    const {invoiceReference, invoiceVersion} = selection
+    if (typeof invoiceReference !== 'string' || !fulfillmentRequestShape.test(invoiceReference)) {
+      throw new TypeError('An invoice settlement reference is required.')
+    }
+    assertSha3_384EvidenceContentId(invoiceVersion)
+    const communication = await this.#prepareInvoiceCommunication(
+      invoiceSettlementMessage(invoiceReference, invoiceVersion), 'settlement')
+    await communication.submit()
+    return parseRegisteredInvoiceSettlementBalance(selection, (await communication.readReply()).result)
   }
 
   async recordInvoiceSettlementReceipt(selection: InvoiceSettlementSelection, receiptReference: string) {
