@@ -285,6 +285,14 @@ reference and receives the private balance and receipt projection.
 The host derives the exact authorized version and Gateway token and
 rechecks them before releasing the response. The route serves GET only.
 
+When the Gateway supplies an adjudicated allocation, both reads and receipt
+recording return the total, owner and insurer responsibilities, and each
+party's outstanding payment to the clinic in currency minor units. For
+reimbursement the owner can owe the full amount to the clinic upfront, and
+the insurer's reimbursement balance is separate. Balance-only responses
+from earlier Gateways omit the allocation. Show zero only when an explicitly
+returned amount is zero. Partial or inconsistent allocations fail closed.
+
 ## Managed wallet and local user presence
 
 [Signing as a registered organization controller](docs/CONTROLLER_SIGNING_CUSTODY.md)

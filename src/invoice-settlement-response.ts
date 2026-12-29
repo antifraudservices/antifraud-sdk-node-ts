@@ -10,6 +10,13 @@ type SettlementReceipt = InvoiceSettlementSelection & Readonly<{
   currency: string
   status: 'settled'
 }>
+type SettlementAllocation = Readonly<{
+  invoiceTotalMinor: number
+  ownerResponsibilityMinor: number
+  insurerResponsibilityMinor: number
+  ownerPayableToClinicMinor: number
+  insurerPayableToClinicMinor: number
+}>
 export type InvoiceSettlement = InvoiceSettlementSelection & Readonly<{
   adjudicationReference: string
   currency: string
@@ -17,7 +24,7 @@ export type InvoiceSettlement = InvoiceSettlementSelection & Readonly<{
   invoiceBalanceMinor: number
   ownerReimbursementBalanceMinor: number
   receipts: readonly SettlementReceipt[]
-}>
+}> & (SettlementAllocation | Partial<Record<keyof SettlementAllocation, never>>)
 
 export const invoiceSettlementReceiptReference = /^[^\s\p{Cc}]{1,256}$/u
 
@@ -54,6 +61,25 @@ export function parseInvoiceSettlement(
     return {invoiceReference, invoiceVersion, adjudicationReference, receiptReference, payerReference,
       payeeReference, amountMinor, currency, status}
   })
-  return {invoiceReference, invoiceVersion, adjudicationReference, currency, mode, invoiceBalanceMinor,
-    ownerReimbursementBalanceMinor, receipts: checked}
+  const settlement: Omit<InvoiceSettlement, keyof SettlementAllocation> = {
+    invoiceReference, invoiceVersion, adjudicationReference, currency, mode,
+    invoiceBalanceMinor, ownerReimbursementBalanceMinor, receipts: checked}
+  const {invoiceTotalMinor, ownerResponsibilityMinor, insurerResponsibilityMinor,
+    ownerPayableToClinicMinor, insurerPayableToClinicMinor} = payload
+  if ([invoiceTotalMinor, ownerResponsibilityMinor, insurerResponsibilityMinor,
+    ownerPayableToClinicMinor, insurerPayableToClinicMinor].every(value => value === undefined)) {
+    return settlement
+  }
+  if (!isMinor(invoiceTotalMinor) || !isMinor(ownerResponsibilityMinor) || !isMinor(insurerResponsibilityMinor) ||
+    !isMinor(ownerPayableToClinicMinor) || !isMinor(insurerPayableToClinicMinor) ||
+    ownerResponsibilityMinor !== invoiceTotalMinor - insurerResponsibilityMinor ||
+    ownerPayableToClinicMinor !== invoiceBalanceMinor - insurerPayableToClinicMinor) throw invalid()
+  if (mode === 'direct-payment') {
+    if (ownerPayableToClinicMinor > ownerResponsibilityMinor ||
+      insurerPayableToClinicMinor > insurerResponsibilityMinor) throw invalid()
+  } else if (insurerPayableToClinicMinor !== 0 || ownerPayableToClinicMinor > invoiceTotalMinor ||
+    ownerReimbursementBalanceMinor > insurerResponsibilityMinor) throw invalid()
+
+  return {...settlement, invoiceTotalMinor, ownerResponsibilityMinor, insurerResponsibilityMinor,
+    ownerPayableToClinicMinor, insurerPayableToClinicMinor}
 }

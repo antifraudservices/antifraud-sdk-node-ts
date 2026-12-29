@@ -1,4 +1,5 @@
 // Flow contract: the portal resolves its authenticated selection and displays only the exact authorized invoice settlement. A stale version, claimed authority, cross-site request or revoked session yields no receipt. A server worker can submit only a provider receipt reference and requires its verified readback.
+// New Gateways return a complete, internally consistent allocation. A legacy balance-only response remains readable without assuming either party's responsibility.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -14,6 +15,8 @@ const receipt = {...selection, adjudicationReference, currency: 'USD', status: '
   payerReference: 'org:insurer', payeeReference: 'org:owner', amountMinor: 8000}
 const settlement = {...selection, adjudicationReference, currency: 'USD', mode: 'owner-reimbursement',
   invoiceBalanceMinor: 0, ownerReimbursementBalanceMinor: 0, receipts: [receipt]}
+const allocation = {invoiceTotalMinor: 10000, ownerResponsibilityMinor: 2000, insurerResponsibilityMinor: 8000,
+  ownerPayableToClinicMinor: 0, insurerPayableToClinicMinor: 0}
 const portalOrigin = 'https://portal.example'
 const gatewayEndpoint = 'https://gateway.example'
 const url = portalOrigin + '/api/invoice-settlement?invoice=' + invoiceReference
@@ -57,8 +60,42 @@ test('reads exact settlement and records one opaque receipt reference over the s
   await assert.rejects(client.readInvoiceSettlement(selection), {message: 'Gateway invoice settlement failed with HTTP 404.'})
 })
 
+test('preserves complete final allocations and rejects partial or inconsistent amounts', async () => {
+  const {options, setResponse} = fixture()
+  const client = new sdk.AntifraudGatewayClient(options)
+  const reimbursed = {...settlement, ...allocation}
+  const reimbursementPending = {...reimbursed, receipts: [], invoiceBalanceMinor: 10000,
+    ownerPayableToClinicMinor: 10000, ownerReimbursementBalanceMinor: 8000}
+  const insurerOwesAll = {...reimbursed, mode: 'direct-payment', receipts: [], invoiceBalanceMinor: 10000,
+    ownerResponsibilityMinor: 0, insurerResponsibilityMinor: 10000, insurerPayableToClinicMinor: 10000}
+  const ownerOwesAll = {...insurerOwesAll, ownerResponsibilityMinor: 10000, insurerResponsibilityMinor: 0,
+    ownerPayableToClinicMinor: 10000, insurerPayableToClinicMinor: 0}
+  for (const current of [reimbursed, reimbursementPending, insurerOwesAll, ownerOwesAll]) {
+    setResponse(current)
+    assert.deepEqual(await client.readInvoiceSettlement(selection), current)
+  }
+  setResponse(reimbursed)
+  assert.deepEqual(await client.recordInvoiceSettlementReceipt(selection, receipt.receiptReference), reimbursed)
+
+  for (const invalid of [
+    {...settlement, invoiceTotalMinor: 10000},
+    {...reimbursed, ownerResponsibilityMinor: undefined},
+    {...reimbursed, invoiceTotalMinor: null},
+    {...reimbursed, invoiceTotalMinor: Number.MAX_SAFE_INTEGER + 1},
+    {...reimbursed, ownerResponsibilityMinor: 0},
+    {...reimbursed, ownerPayableToClinicMinor: 1},
+    {...reimbursed, insurerPayableToClinicMinor: 1, invoiceBalanceMinor: 1},
+    {...reimbursed, ownerReimbursementBalanceMinor: 8001},
+    {...insurerOwesAll, insurerPayableToClinicMinor: 9999, ownerPayableToClinicMinor: 1},
+  ]) {
+    setResponse(invalid)
+    await assert.rejects(client.readInvoiceSettlement(selection), /invoice settlement/i)
+  }
+})
+
 test('serves the verified selected version through the read-only portal route and rechecks the browser session', async () => {
-  const {observed, options} = fixture()
+  const {observed, options, setResponse} = fixture()
+  setResponse({...settlement, ...allocation})
   let allow = true
   let withdraw = false
   let reads = 0
@@ -80,7 +117,7 @@ test('serves the verified selected version through the read-only portal route an
   const response = await route(request())
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('cache-control'), 'private, no-store')
-  assert.deepEqual(await response.json(), settlement)
+  assert.deepEqual(await response.json(), {...settlement, ...allocation})
   assert.equal(reads, 2)
 
   reads = 0
