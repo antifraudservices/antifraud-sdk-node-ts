@@ -226,6 +226,12 @@ only opaque continuity. PDF, spreadsheet, Word, image, video and other allowed
 media types share this contract. No FHIR resource or `DocumentReference`
 belongs in Antifraud.
 
+Pass `checkoutReceiptContentId` with matching `checkoutReceipt` bytes from
+the authenticated original source to deliver the separate sandbox payment
+evidence. The two invoice originals are delivered first; all three content
+identifiers are checked before sending. The issuer's invoice proof continues
+to bind its declared invoice originals and manifest.
+
 `deliverSignedInvoicePair` combines exact PDF and UBL delivery with the seller's
 authorized Gateway issuance workflow. Configure the same approved invoice and
 recipient in the delivery binding and the Gateway issuance resolver. The

@@ -1,4 +1,4 @@
-// Flow contract: trusted issued PDF and UBL are delivered to the exact destination as two DIDComm attachments. A partial delivery is retryable with identical message IDs, changed source bytes fail before any delivery, and a retained seller proof is submitted only after both receipts and a matching Gateway review.
+// Flow contract: trusted issued PDF and UBL are delivered to the exact destination as two DIDComm attachments. A partial delivery is retryable with identical message IDs, changed source bytes fail before any delivery, and a retained seller proof is submitted only after both receipts and a matching Gateway review. An explicitly bound checkout receipt is sent as a distinct JSON document only after both originals.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -128,4 +128,26 @@ test('refuses to sign an inconsistent issuer or exact original binding', async (
     assert.equal(getSignCount(), 0)
     assert.deepEqual(submitted, [])
   }
+})
+
+test('delivers a bound sandbox checkout receipt after the exact invoice originals with stable retry references', async () => {
+  const {options, messages} = fixture()
+  const checkoutReceipt = Buffer.from('{"receiptReference":"invoice-001-payment-receipt"}\n')
+  const withReceipt = {...options, binding: {...binding, checkoutReceiptContentId: contentId(checkoutReceipt)},
+    readOriginals: async () => ({pdf, ubl, checkoutReceipt})}
+  await assert.rejects(sdk.deliverIssuedInvoicePair({...withReceipt,
+    readOriginals: async () => ({pdf, ubl, checkoutReceipt: Buffer.from('changed')}),
+  }), /exact.*original/i)
+  assert.equal(messages.length, 0)
+  await assert.rejects(sdk.deliverIssuedInvoicePair(withReceipt), /HTTP 503/)
+  const first = await sdk.deliverIssuedInvoicePair(withReceipt)
+  const repeated = await sdk.deliverIssuedInvoicePair(withReceipt)
+  assert.equal(first.checkoutReceipt.deliveryReference, repeated.checkoutReceipt.deliveryReference)
+  assert.deepEqual(messages.slice(2, 5), messages.slice(5))
+  assert.deepEqual(messages.slice(2, 5).map(message => message.body.document.data[2].attributes.encodingFormat),
+    ['application/pdf', 'application/xml', 'application/json'])
+  const [pdfMessage, , receipt] = messages.slice(2, 5)
+  assert.equal(receipt.body.document.data[0].id, pdfMessage.body.document.data[0].id)
+  assert.equal(receipt.body.document.data[1].attributes.additionalType, 'https://schema.org/DigitalDocument')
+  assert.deepEqual(Buffer.from(receipt.attachments[0].data.base64, 'base64url'), checkoutReceipt)
 })

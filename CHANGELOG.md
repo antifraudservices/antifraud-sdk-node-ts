@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Send an explicitly bound sandbox checkout receipt as a distinct exact JSON attachment after both issued invoice originals. Retain deterministic delivery references across retries.
+
 - Read protected invoice settlements through the exact-version Node client and a same-origin portal route. Record a provider receipt by its opaque reference through the separately authorized worker path.
 
 - Register an organization proof after both addressed invoice originals arrive. Bind the signing intent to the seller and delivered versions, and reuse the retained proof after a lost receipt.
