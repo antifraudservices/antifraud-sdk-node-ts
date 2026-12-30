@@ -25,6 +25,10 @@ export function invoiceDisclosureMessage(artifactId: string, grantId: string, ma
     request: {method: 'GET', operation: chunk ? 'read-disclosed-invoice-chunk' : 'verify-disclosed-invoice'}})
 }
 
+export function invoiceIssuanceMessage(id: string, operation: string, method: 'GET' | 'POST', fields = {}) {
+  return invoiceMessage(id, {...fields, request: {method, operation}}, 'InvoiceIndex')
+}
+
 export function invoiceIndexPageMessage(cursor?: string) {
   return invoiceMessage('invoices', {...(cursor !== undefined ? {cursor} : {}),
     request: {method: 'GET', operation: 'list-indexed-invoices'}}, 'InvoiceIndex')
@@ -196,7 +200,7 @@ export function correlateInvoiceCommunicationReply(payload: unknown, messageId: 
 }
 
 export function readInvoiceOriginalChunk(payload: unknown, expected: Readonly<{
-  representation: InvoiceCommunicationRepresentation | 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package'; offset: number;
+  representation: InvoiceCommunicationRepresentation | 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest'; offset: number;
   communicationId: string; artifactId: string; mediaType: string; limit: number; knownLength: number | undefined; chunkBytes?: number
 }>) {
   const entries = readDidCommCommunicationBatch(payload)
