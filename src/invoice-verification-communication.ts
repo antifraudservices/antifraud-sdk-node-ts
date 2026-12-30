@@ -28,6 +28,11 @@ export function invoiceIndexPageMessage(cursor?: string) {
     request: {method: 'GET', operation: 'list-indexed-invoices'}}, 'InvoiceIndex')
 }
 
+export function indexedInvoiceOriginalMessage(artifactId: string, offset: number) {
+  return invoiceMessage(artifactId, {offset,
+    request: {method: 'GET', operation: 'read-indexed-invoice-original'}}, 'InvoiceIndex')
+}
+
 export function invoiceDisclosureDiscoveryMessage(cursor?: string) {
   return invoiceMessage('invoice-disclosure-index', {...(cursor !== undefined ? {cursor} : {}),
     request: {method: 'GET', operation: 'discover-disclosed-invoices'}})
@@ -142,7 +147,7 @@ export function correlateInvoiceCommunicationReply(payload: unknown, messageId: 
 }
 
 export function readInvoiceOriginalChunk(payload: unknown, expected: Readonly<{
-  representation: InvoiceCommunicationRepresentation | 'section-original'; offset: number;
+  representation: InvoiceCommunicationRepresentation | 'section-original' | 'indexed-invoice-original'; offset: number;
   communicationId: string; artifactId: string; mediaType: string; limit: number; knownLength: number | undefined
 }>) {
   const entries = readDidCommCommunicationBatch(payload)

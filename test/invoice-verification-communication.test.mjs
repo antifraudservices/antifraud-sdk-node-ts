@@ -2,7 +2,7 @@
 // its sealed bytes for retries and reply retrieval. Discover the current proof over the same transport. Accept only the checked reply for the same
 // message, thread, Communication and invoice. A trusted BFF retrieves the complete PDF through
 // encrypted chunks, withholds partial bytes, and never uses a Gateway file GET. A delegated BFF
-// selects the live grant rather than borrowing the index holder session. An index page requires the same current portal session before and after the exchange.
+// selects the live grant rather than borrowing the index holder session. An index page requires the same current portal session before and after the exchange. An exact indexed file can be downloaded independently of issuer proof only after all encrypted chunks match its content identifier.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -41,12 +41,15 @@ function fixture() {
       assert.equal(ciphertext, 'reply.key.iv.ciphertext.tag')
       const communicationId = request.body.data[0].id
       const {meta} = request.attachments[0].data.json.data[0]
-      const result = {inReplyTo: request.id, threadId: request.thid, results: [{communicationId, receipt}], ...changes}
-      if (!['read-invoice-chunk', 'read-disclosed-invoice-chunk'].includes(meta.request.operation)) return result
+      const indexed = meta.request.operation === 'read-indexed-invoice-original'
+      const result = {inReplyTo: request.id, threadId: request.thid, results: [
+        indexed ? {communicationId, original: {artifactId, mediaType: 'application/pdf'}} : {communicationId, receipt},
+      ], ...changes}
+      if (!indexed && !['read-invoice-chunk', 'read-disclosed-invoice-chunk'].includes(meta.request.operation)) return result
       const chunk = Buffer.from(bytes.subarray(meta.offset, meta.offset + 32 * 1024))
       if (corruptChunk && meta.offset > 0) chunk[0] ^= 1
       return {...result, body: {data: [{type: 'Communication', id: communicationId,
-        meta: {artifactId, representation: 'invoice-pdf', offset: meta.offset, totalBytes: bytes.length},
+        meta: {artifactId, representation: indexed ? 'indexed-invoice-original' : 'invoice-pdf', offset: meta.offset, totalBytes: bytes.length},
         relationships: {attachments: {data: [{type: 'Attachment', id: 'chunk'}]}}}]},
       attachments: [{id: 'chunk', media_type: 'application/pdf', byte_count: chunk.length,
         data: {base64: chunk.toString('base64url')}}]}
@@ -216,4 +219,28 @@ test('retrieves a delegated PDF through the registered grant over encrypted POST
   assert.equal(source.sealed.attachments[0].data.json.data[0].meta.request.operation, 'read-disclosed-invoice-chunk')
   assert.deepEqual(source.requests.map(({method, path}) => [method, path]),
     [['POST', submitPath], ['POST', replyPath], ['POST', submitPath], ['POST', replyPath]])
+})
+
+
+test('streams only the complete indexed original from the portal after verifying all encrypted chunks', async () => {
+  const session = {gatewayAccessToken: 'buyer-session'}
+  for (const mode of ['success', 'withdrawn', 'tampered']) {
+    const source = fixture()
+    if (mode === 'withdrawn') source.denyAfter(32 * 1024)
+    if (mode === 'tampered') source.damageFinalChunk()
+    const response = await sdk.serveRegisteredIndexedInvoiceRead(new URLSearchParams({artifactId}), {
+      gatewayEndpoint: baseUrl, session, refreshSession: async () => session,
+      resolveInvoiceCommunication: async () => source.options.invoiceCommunication, fetch: source.options.fetch,
+    })
+    assert.equal(response.status, mode === 'success' ? 200 : 404)
+    assert.deepEqual(source.requests.map(({method, path}) => [method, path]), [
+      ['POST', submitPath], ['POST', replyPath], ['POST', submitPath], ['POST', replyPath],
+    ])
+    assert.deepEqual(source.sealed.attachments[0].data.json.data, [{type: 'InvoiceIndex', id: artifactId,
+      meta: {offset: 32 * 1024, request: {method: 'GET', operation: 'read-indexed-invoice-original'}}}])
+    if (mode === 'success') {
+      assert.equal(response.headers.get('content-disposition'), 'attachment; filename="invoice.pdf"')
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes)
+    } else assert.doesNotMatch(await response.text(), /%PDF/u)
+  }
 })

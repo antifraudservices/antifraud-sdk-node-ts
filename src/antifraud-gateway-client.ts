@@ -3,7 +3,7 @@ export type {InvoiceSettlement, InvoiceSettlementBalance, InvoiceSettlementSelec
 import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
 import {correlateInvoiceCommunicationReply, documentSectionReadMessage, documentSectionOriginalMessage, documentSectionLinkMessage, documentSectionUploadMessage,
-  invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage,
+  invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage, indexedInvoiceOriginalMessage,
   type RegisteredOperationResultField, type SectionLinkCommand, type RegisteredCommunicationMessage,
   maximumInvoiceCommunicationEnvelopeBytes, maximumSectionUploadCommunicationEnvelopeBytes, maximumManualInvoiceUploadEnvelopeBytes, requireEncryptedInvoiceCommunication,
   readInvoiceOriginalChunk, invoiceCommunicationChunkSize, type InvoiceCommunicationRepresentation,
@@ -1008,24 +1008,49 @@ export class AntifraudGatewayClient {
   }
 
   async #readRegisteredSectionOriginal(section: string, entryId: string, artifactId: string): Promise<OriginalArtifact> {
+    return this.#readRegisteredOriginal(artifactId, 'section-original', 8 * 1024 * 1024,
+      offset => documentSectionOriginalMessage(section, entryId, artifactId, offset), result => {
+        const {mediaType, fileName} = result
+        if (result.section === section && result.entryId === entryId && result.artifactId === artifactId
+          && typeof mediaType === 'string' && documentMediaType.test(mediaType) && typeof fileName === 'string') {
+          return {mediaType, fileName}
+        }
+      })
+  }
+
+  /** Read the exact indexed record without requesting an issuer proof or a delegated grant. */
+  async readRegisteredIndexedInvoiceOriginal(artifactId: string): Promise<OriginalArtifact> {
+    assertSha3_384EvidenceContentId(artifactId)
+    return this.#readRegisteredOriginal(artifactId, 'indexed-invoice-original', invoiceOriginalLimit,
+      offset => indexedInvoiceOriginalMessage(artifactId, offset), result => {
+        const {mediaType} = result
+        if (result.artifactId === artifactId
+          && (mediaType === 'application/pdf' || mediaType === 'application/xml' || mediaType === 'text/xml')) {
+          return {mediaType, fileName: mediaType === 'application/pdf' ? 'invoice.pdf' : 'invoice.xml'}
+        }
+      })
+  }
+
+  async #readRegisteredOriginal(
+    artifactId: string, representation: 'section-original' | 'indexed-invoice-original', limit: number,
+    message: (offset: number) => RegisteredCommunicationMessage,
+    identify: (result: Record<string, unknown>) => Omit<OriginalArtifact, 'bytes'> | undefined,
+  ): Promise<OriginalArtifact> {
     let original: OriginalArtifact | undefined
     for (let offset = 0; offset < (original?.bytes.byteLength ?? 1); offset += invoiceCommunicationChunkSize) {
-      const request = await this.#prepareInvoiceCommunication(
-        documentSectionOriginalMessage(section, entryId, artifactId, offset), 'original')
+      const request = await this.#prepareInvoiceCommunication(message(offset), 'original')
       await request.submit()
       const {reply, communicationId, result} = await request.readReply()
-      const {mediaType, fileName} = result
-      if (result.section !== section || result.entryId !== entryId || result.artifactId !== artifactId
-        || typeof mediaType !== 'string' || !documentMediaType.test(mediaType) || typeof fileName !== 'string'
-        || (original && (mediaType !== original.mediaType || fileName !== original.fileName))) {
-        throw new Error('The expected section original is unavailable.')
+      const identity = identify(result)
+      if (!identity || (original && (identity.mediaType !== original.mediaType || identity.fileName !== original.fileName))) {
+        throw new Error('The expected indexed original is unavailable.')
       }
-      const part = readInvoiceOriginalChunk(reply, {communicationId, artifactId, representation: 'section-original',
-        offset, mediaType, limit: 8 * 1024 * 1024, knownLength: original?.bytes.byteLength})
-      original ??= {mediaType, fileName, bytes: new Uint8Array(part.totalBytes)}
+      const part = readInvoiceOriginalChunk(reply, {communicationId, artifactId, representation,
+        offset, mediaType: identity.mediaType, limit, knownLength: original?.bytes.byteLength})
+      original ??= {...identity, bytes: new Uint8Array(part.totalBytes)}
       original.bytes.set(part.bytes, offset)
     }
-    if (!original) throw new Error('The expected section original is unavailable.')
+    if (!original) throw new Error('The expected indexed original is unavailable.')
     assertSha3_384EvidenceContentIdMatchesDigest(artifactId, createHash('sha3-384').update(original.bytes).digest('base64'))
     return Object.freeze(original)
   }
