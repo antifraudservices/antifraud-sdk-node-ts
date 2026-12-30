@@ -10,6 +10,13 @@ import {
   type TrustedDocumentDeliveryContext,
 } from 'antifraud-sdk-core-ts'
 
+import {maximumInvoiceCommunicationEnvelopeBytes, maximumManualInvoiceUploadEnvelopeBytes, requireEncryptedInvoiceCommunication} from './invoice-verification-communication.js'
+
+export type RegisteredDocumentDeliveryCommunication = Readonly<{
+  seal(message: ReturnType<typeof addressedInvoiceMessage>): Promise<string>
+  openVerifiedReply(encrypted: string): Promise<unknown>
+}>
+
 export type TrustedDocumentDeliveryInput = Omit<DocumentDeliveryRequest, 'trustedContext'>
 
 export type TrustedDocumentDeliveryControllerOptions = Readonly<{
@@ -19,6 +26,7 @@ export type TrustedDocumentDeliveryControllerOptions = Readonly<{
   maxInlineBytes: number
   receipts: DocumentDeliveryControllerPorts['receipts']
   fetch?: typeof globalThis.fetch
+  deliveryCommunication?: RegisteredDocumentDeliveryCommunication
 }>
 
 const maximumReceiptBytes = 8 * 1024
@@ -79,7 +87,7 @@ function rejectClientOwnedRouting(input: TrustedDocumentDeliveryInput & Record<s
   }
 }
 
-async function readDeliveryReceipt(response: Response): Promise<Record<string, unknown>> {
+async function readDeliveryReceipt(response: Response, maximumBytes = maximumReceiptBytes): Promise<Record<string, unknown>> {
   if (!response.ok) {
     await response.body?.cancel().catch(() => {})
     throw new Error(`DIDComm document delivery failed with HTTP ${response.status}`)
@@ -98,7 +106,7 @@ async function readDeliveryReceipt(response: Response): Promise<Record<string, u
       const part = await reader.read()
       if (part.done) break
       size += part.value.byteLength
-      if (size > maximumReceiptBytes) {
+      if (size > maximumBytes) {
         await reader.cancel().catch(() => {})
         throw new TypeError('DIDComm delivery receipt exceeds the maximum size')
       }
@@ -120,6 +128,47 @@ async function readDeliveryReceipt(response: Response): Promise<Record<string, u
   return payload as Record<string, unknown>
 }
 
+function addressedInvoiceMessage(delivery: PreparedDocumentDelivery) {
+  const [file] = delivery.attachments
+  const operation = 'invoice-delivery-operation'
+  if (file.id === operation) throw new TypeError('The invoice attachment ID is reserved.')
+  const document = delivery.documentGraph.data[1]
+  if (!document) throw new TypeError('An invoice delivery document is required.')
+  return {
+    id: delivery.messageId, thid: delivery.messageId,
+    body: {data: [{type: 'Communication', id: 'invoice-delivery', relationships: {
+      attachments: {data: [{type: 'Attachment', id: file.id}]},
+      operationDocument: {data: {type: 'Attachment', id: operation}},
+    }}]},
+    attachments: [file, {id: operation, media_type: 'application/vnd.api+json', data: {json: {data: [{
+      type: 'InvoiceDelivery', id: document.id, attributes: {document: delivery.documentGraph},
+      meta: {request: {method: 'POST', operation: 'deliver-addressed-invoice'}},
+    }]}}}],
+  }
+}
+
+async function sendRegisteredInvoice(delivery: PreparedDocumentDelivery, endpoint: URL,
+  communication: RegisteredDocumentDeliveryCommunication, send: (endpoint: URL, body: unknown) => Promise<Response>) {
+  if (endpoint.pathname !== '/v1/didcomm/invoice-intake' || endpoint.search) {
+    throw new TypeError('An approved registered invoice intake endpoint is required.')
+  }
+  const message = addressedInvoiceMessage(delivery)
+  const request = requireEncryptedInvoiceCommunication(await communication.seal(message), maximumManualInvoiceUploadEnvelopeBytes)
+  const submitted = await send(endpoint, {request})
+  await submitted.body?.cancel().catch(() => {})
+  if (submitted.status !== 202) throw new Error(`DIDComm document delivery failed with HTTP ${submitted.status}`)
+  const result = new URL(endpoint.href)
+  result.pathname += '/_result'
+  const payload = await readDeliveryReceipt(await send(result, {request}), maximumInvoiceCommunicationEnvelopeBytes + 32)
+  const reply = await communication.openVerifiedReply(requireEncryptedInvoiceCommunication(payload.response))
+  if (!reply || typeof reply !== 'object' || !('inReplyTo' in reply) || reply.inReplyTo !== message.id
+    || !('threadId' in reply) || reply.threadId !== message.thid || !('receipt' in reply)
+    || !reply.receipt || typeof reply.receipt !== 'object' || Array.isArray(reply.receipt)) {
+    throw new TypeError('The verified delivery receipt does not match the submitted request.')
+  }
+  return reply.receipt as Record<string, unknown>
+}
+
 export function createTrustedDocumentDeliveryController(
   options: TrustedDocumentDeliveryControllerOptions,
 ) {
@@ -137,7 +186,7 @@ export function createTrustedDocumentDeliveryController(
         if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.hash) {
           throw new TypeError('The trusted DIDComm service endpoint must use HTTPS')
         }
-        const response = await fetchImplementation(endpoint, {
+        const send = (target: URL, body: unknown) => fetchImplementation(target, {
           method: 'POST',
           redirect: 'error',
           cache: 'no-store',
@@ -147,15 +196,17 @@ export function createTrustedDocumentDeliveryController(
             authorization: `Bearer ${bearerCredential}`,
             'content-type': 'application/json',
           },
-          body: JSON.stringify({
+          body: JSON.stringify(body),
+        })
+        const record = options.deliveryCommunication
+          ? await sendRegisteredInvoice(delivery, endpoint, options.deliveryCommunication, send)
+          : await readDeliveryReceipt(await send(endpoint, {
             id: delivery.messageId,
             from: delivery.trustedContext.senderReference,
             to: [delivery.trustedContext.recipientReference],
             body: {document: delivery.documentGraph},
             attachments: delivery.attachments,
-          }),
-        })
-        const record = await readDeliveryReceipt(response)
+          }))
         return Object.freeze({
           deliveryReference: requireNonEmpty(record.deliveryReference, 'deliveryReference'),
           deliveredAt: requireNonEmpty(record.deliveredAt, 'deliveredAt'),

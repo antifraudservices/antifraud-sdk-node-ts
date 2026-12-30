@@ -1,4 +1,4 @@
-// Flow contract: trusted issued PDF and UBL are delivered to the exact destination as two DIDComm attachments. A partial delivery is retryable with identical message IDs, changed source bytes fail before any delivery, and a retained seller proof is submitted only after both receipts and a matching Gateway review. An explicitly bound checkout receipt is sent as a distinct JSON document only after both originals.
+// Flow contract: trusted issued PDF and UBL are delivered to the exact destination as two DIDComm attachments. A partial delivery is retryable with identical message IDs, changed source bytes fail before any delivery, and a retained seller proof is submitted only after both receipts and a matching Gateway review. An explicitly bound checkout receipt is sent as a distinct JSON document only after both originals. Registered delivery sends only compact envelopes and accepts only a verified receipt bound to the submitted message.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -150,4 +150,51 @@ test('delivers a bound sandbox checkout receipt after the exact invoice original
   assert.equal(receipt.body.document.data[0].id, pdfMessage.body.document.data[0].id)
   assert.equal(receipt.body.document.data[1].attributes.additionalType, 'https://schema.org/DigitalDocument')
   assert.deepEqual(Buffer.from(receipt.attachments[0].data.base64, 'base64url'), checkoutReceipt)
+})
+
+test('sends the pair and payment receipt through registered encrypted submission and readback', async () => {
+  const commands = []
+  const calls = []
+  let wrongReceipt = false
+  const options = {
+    binding: {...binding, checkoutReceiptContentId: contentId('opaque payment evidence')}, destination,
+    readOriginals: async () => ({...originals, checkoutReceipt: Buffer.from('opaque payment evidence')}),
+    bearerCredential: async () => 'fixture',
+    deliveryCommunication: {
+      async seal(message) {commands.push(message); return 'a.b.c.d.' + commands.length},
+      async openVerifiedReply(value) {
+        const message = commands[Number(value.split('.').at(-1)) - 1]
+        return {inReplyTo: wrongReceipt ? 'unexpected' : message.id, threadId: message.thid,
+          receipt: {deliveryReference: 'receipt:' + message.id, deliveredAt: '2026-12-28T00:00:00Z'}}
+      },
+    },
+    async fetch(url, init) {
+      const body = JSON.parse(init.body)
+      assert.deepEqual(Object.keys(body), ['request'])
+      assert.match(body.request, /^a\.b\.c\.d\.\d+$/u)
+      assert.equal(init.redirect, 'error')
+      assert.equal(init.method, 'POST')
+      calls.push({url: String(url), request: body.request})
+      return String(url).endsWith('/_result')
+        ? Response.json({response: body.request}) : Response.json({status: 'accepted'}, {status: 202})
+    },
+  }
+  const result = await sdk.deliverIssuedInvoicePair(options)
+  assert.ok(result.checkoutReceipt.deliveryReference)
+  assert.equal(commands.length, 3)
+  for (const [index, [bytes, mediaType]] of [[pdf, 'application/pdf'], [ubl, 'application/xml'],
+    [Buffer.from('opaque payment evidence'), 'application/json']].entries()) {
+    const {body, attachments} = commands[index]
+    assert.equal(body.data[0].type, 'Communication')
+    assert.equal(body.data[0].relationships.attachments.data[0].id, attachments[0].id)
+    assert.equal(attachments[0].media_type, mediaType)
+    assert.deepEqual(Buffer.from(attachments[0].data.base64, 'base64url'), bytes)
+    assert.equal(attachments[1].data.json.data[0].meta.request.operation, 'deliver-addressed-invoice')
+    assert.deepEqual(calls.slice(index * 2, index * 2 + 2), [
+      {url: destination.serviceReference, request: 'a.b.c.d.' + (index + 1)},
+      {url: destination.serviceReference + '/_result', request: 'a.b.c.d.' + (index + 1)},
+    ])
+  }
+  wrongReceipt = true
+  await assert.rejects(sdk.deliverIssuedInvoicePair(options), /receipt.*request/iu)
 })

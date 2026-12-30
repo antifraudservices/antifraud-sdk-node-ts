@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Send issued invoice originals and linked payment evidence through registered encrypted delivery and verify the separate correlated receipt.
+
 - Expose registered invoice issuance support for server-side checkout preflight.
 
 - Use registered encrypted Communications for invoice issuance staging, listing, review and detached proof submission when registered custody is supplied. Verify the manifest and exact originals from bounded chunks before releasing the review.

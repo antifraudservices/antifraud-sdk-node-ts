@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto'
 import {buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
 import type {TrustedDocumentDeliveryContext} from 'antifraud-sdk-core-ts'
 import type {AntifraudGatewayClient, InvoiceIssuanceReview} from './antifraud-gateway-client.js'
-import {createTrustedDocumentDeliveryController} from './didcomm-document-transport.js'
+import {createTrustedDocumentDeliveryController, type RegisteredDocumentDeliveryCommunication} from './didcomm-document-transport.js'
 import {invoiceClassification} from './invoice-upload.js'
 
 const pdfLimit = 2 * 1024 * 1024
@@ -21,6 +21,7 @@ type IssuedInvoicePairOptions = Readonly<{
   readOriginals(binding: IssuedInvoiceBinding): Promise<Readonly<{pdf: Uint8Array; ubl: Uint8Array; checkoutReceipt?: Uint8Array}> | undefined>
   bearerCredential(): Promise<string>
   fetch?: typeof globalThis.fetch
+  deliveryCommunication?: RegisteredDocumentDeliveryCommunication
 }>
 
 /** File the exact invoice representations and an explicitly bound checkout receipt through an approved recipient service. */
@@ -48,6 +49,7 @@ export async function deliverIssuedInvoicePair(options: IssuedInvoicePairOptions
   const controller = createTrustedDocumentDeliveryController({
     allowedMediaTypes: ['application/pdf', 'application/xml', 'application/json'], maxInlineBytes: pdfLimit,
     bearerCredential: options.bearerCredential,
+    ...(options.deliveryCommunication ? {deliveryCommunication: options.deliveryCommunication} : {}),
     resolveTrustedContext: async () => ({senderReference, recipientReference, serviceReference: endpoint.href}),
     // Ask the Gateway for current authorization and the authoritative receipt on every attempt.
     receipts: {get: async () => undefined, put: async () => {}},
