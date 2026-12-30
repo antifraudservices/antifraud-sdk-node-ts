@@ -4,6 +4,7 @@ import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
 import {correlateInvoiceCommunicationReply, documentSectionReadMessage, documentSectionOriginalMessage, documentSectionLinkMessage, documentSectionUploadMessage,
   invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage, indexedInvoiceOriginalMessage, indexedInvoiceLinkMessage, type InvoiceLinkSelection, invoiceGrantMessage, type InvoiceGrantCommand, registeredInvoiceAnnexMessage, type InvoiceAnnexSelection,
+  registeredOfflineInvoicePackageMessage, offlineInvoicePackageMediaType, type OfflineInvoicePackageSelection,
   type RegisteredOperationResultField, type SectionLinkCommand, type RegisteredCommunicationMessage,
   maximumInvoiceCommunicationEnvelopeBytes, maximumSectionUploadCommunicationEnvelopeBytes, maximumManualInvoiceUploadEnvelopeBytes, requireEncryptedInvoiceCommunication,
   readInvoiceOriginalChunk, invoiceCommunicationChunkSize, type InvoiceCommunicationRepresentation,
@@ -1046,14 +1047,44 @@ export class AntifraudGatewayClient {
       })
   }
 
+  /** Recover the immutable package committed by one registered preparation job. */
+  async readRegisteredOfflineInvoicePackage(selection: OfflineInvoicePackageSelection): Promise<OriginalArtifact> {
+    const {artifactId, manifestVersion} = selection
+    assertSha3_384EvidenceContentId(artifactId)
+    assertSha3_384EvidenceContentId(manifestVersion)
+    const maximum = 45 * 1024 * 1024
+    const message = registeredOfflineInvoicePackageMessage(selection)
+    const request = await this.#prepareInvoiceCommunication(message, 'archive')
+    await request.submit()
+    const {result: archive} = await request.readReply()
+    const {contentId, expiresAt, totalBytes} = archive
+    const matches = (candidate: Record<string, unknown>) =>
+      candidate.artifactId === artifactId && candidate.manifestVersion === manifestVersion && candidate.handle === message.id
+      && candidate.mediaType === offlineInvoicePackageMediaType && candidate.contentId === contentId
+      && candidate.expiresAt === expiresAt && candidate.totalBytes === totalBytes
+    if (!matches(archive) || typeof contentId !== 'string' || typeof totalBytes !== 'number' || !Number.isSafeInteger(totalBytes)
+      || totalBytes <= 0 || totalBytes > maximum || typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt)
+      || expiresAt <= Math.floor(Date.now() / 1000)) {
+      throw new Error('The expected offline invoice package is unavailable.')
+    }
+    assertSha3_384EvidenceContentId(contentId)
+    const original = await this.#readRegisteredOriginal(contentId, 'invoice-offline-package', totalBytes,
+      offset => registeredOfflineInvoicePackageMessage(selection, {exportHandle: message.id, offset}),
+      result => matches(result) ? {mediaType: offlineInvoicePackageMediaType, fileName: 'invoice-offline.json'} : undefined)
+    if (original.bytes.byteLength !== totalBytes || expiresAt <= Math.floor(Date.now() / 1000)) {
+      throw new Error('The expected offline invoice package is unavailable.')
+    }
+    return original
+  }
+
   async #readRegisteredOriginal(
-    artifactId: string, representation: 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex', limit: number,
+    artifactId: string, representation: 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package', limit: number,
     message: (offset: number) => RegisteredCommunicationMessage,
     identify: (result: Record<string, unknown>) => (Omit<OriginalArtifact, 'bytes'> & {contentId?: string}) | undefined,
   ): Promise<OriginalArtifact> {
     let original: OriginalArtifact | undefined
     let resolvedContentId: string | undefined
-    const field = representation === 'invoice-proof-annex' ? 'annex' : 'original'
+    const field = representation === 'invoice-proof-annex' ? 'annex' : representation === 'invoice-offline-package' ? 'archive' : 'original'
     for (let offset = 0; offset < (original?.bytes.byteLength ?? 1); offset += invoiceCommunicationChunkSize) {
       const request = await this.#prepareInvoiceCommunication(message(offset), field)
       await request.submit()

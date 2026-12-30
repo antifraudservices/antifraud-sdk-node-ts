@@ -70,6 +70,16 @@ export function registeredInvoiceAnnexMessage({artifactId, manifestVersion, pape
     request: {method: 'GET', operation: 'read-indexed-invoice-annex'}}, 'InvoiceIndex')
 }
 
+export type OfflineInvoicePackageSelection = Readonly<{artifactId: string; manifestVersion: string}>
+export const offlineInvoicePackageMediaType = 'application/vnd.antifraud.offline-invoice+json'
+
+export function registeredOfflineInvoicePackageMessage(selection: OfflineInvoicePackageSelection,
+  part?: Readonly<{exportHandle: string; offset: number}>) {
+  return invoiceMessage(selection.artifactId, {manifestVersion: selection.manifestVersion, ...part,
+    request: part ? {method: 'GET', operation: 'read-indexed-invoice-offline-package'}
+      : {method: 'POST', operation: 'prepare-indexed-invoice-offline-package'}}, 'InvoiceIndex')
+}
+
 export function invoiceDisclosureDiscoveryMessage(cursor?: string) {
   return invoiceMessage('invoice-disclosure-index', {...(cursor !== undefined ? {cursor} : {}),
     request: {method: 'GET', operation: 'discover-disclosed-invoices'}})
@@ -131,7 +141,7 @@ export type RegisteredCommunicationMessage = ReturnType<typeof invoiceVerificati
 
 function invoiceMessage(artifactId: string, meta: Readonly<{request: Readonly<{method: 'GET' | 'POST' | 'DELETE'; operation: string}>;
   manifestVersion?: string; grantId?: string; ublGrantId?: string; representation?: InvoiceCommunicationRepresentation; recipientReference?: string; expiresAt?: number;
-  offset?: number; paper?: InvoiceAnnexSelection['paper']; cursor?: string; receiptReference?: string; entryId?: string; artifactId?: string}> & Partial<SectionLinkCommand & Pick<ConfidentialArtifactGatewayRequest, 'document' | 'fileName'>>,
+  offset?: number; paper?: InvoiceAnnexSelection['paper']; cursor?: string; receiptReference?: string; entryId?: string; artifactId?: string; exportHandle?: string}> & Partial<SectionLinkCommand & Pick<ConfidentialArtifactGatewayRequest, 'document' | 'fileName'>>,
   type: 'DigitalDocument' | 'Invoice' | 'DocumentSection' | 'InvoiceIndex' = 'DigitalDocument') {
   const id = randomUUID()
   const communicationId = randomUUID()
@@ -166,7 +176,7 @@ function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
-export type RegisteredOperationResultField = 'receipt' | 'settlement' | 'recorded-settlement' | 'sections' | 'page' | 'original' | 'preview' | 'entry' | 'upload' | 'revocation' | 'annex'
+export type RegisteredOperationResultField = 'receipt' | 'settlement' | 'recorded-settlement' | 'sections' | 'page' | 'original' | 'preview' | 'entry' | 'upload' | 'revocation' | 'annex' | 'archive'
 
 export function correlateInvoiceCommunicationReply(payload: unknown, messageId: string, threadId: string,
   communicationId: string, resultField: RegisteredOperationResultField) {
@@ -184,7 +194,7 @@ export function correlateInvoiceCommunicationReply(payload: unknown, messageId: 
 }
 
 export function readInvoiceOriginalChunk(payload: unknown, expected: Readonly<{
-  representation: InvoiceCommunicationRepresentation | 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex'; offset: number;
+  representation: InvoiceCommunicationRepresentation | 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package'; offset: number;
   communicationId: string; artifactId: string; mediaType: string; limit: number; knownLength: number | undefined
 }>) {
   const entries = readDidCommCommunicationBatch(payload)

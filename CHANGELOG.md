@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recover a complete registered offline invoice package and verify every encrypted chunk against one prepared export.
+
 ## 0.13.0 - 2026-12-30
 
 - Recover a printable invoice annex through registered encrypted Communications, checking the selected version, paper and complete PDF digest.
