@@ -3,7 +3,7 @@ export type {InvoiceSettlement, InvoiceSettlementBalance, InvoiceSettlementSelec
 import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
 import {correlateInvoiceCommunicationReply, documentSectionReadMessage, documentSectionOriginalMessage, documentSectionLinkMessage, documentSectionUploadMessage,
-  invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage, indexedInvoiceOriginalMessage,
+  invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage, indexedInvoiceOriginalMessage, indexedInvoiceLinkMessage, type InvoiceLinkSelection,
   type RegisteredOperationResultField, type SectionLinkCommand, type RegisteredCommunicationMessage,
   maximumInvoiceCommunicationEnvelopeBytes, maximumSectionUploadCommunicationEnvelopeBytes, maximumManualInvoiceUploadEnvelopeBytes, requireEncryptedInvoiceCommunication,
   readInvoiceOriginalChunk, invoiceCommunicationChunkSize, type InvoiceCommunicationRepresentation,
@@ -1021,7 +1021,7 @@ export class AntifraudGatewayClient {
   /** Read the exact indexed record without requesting an issuer proof or a delegated grant. */
   async readRegisteredIndexedInvoiceOriginal(artifactId: string): Promise<OriginalArtifact> {
     assertSha3_384EvidenceContentId(artifactId)
-    return this.#readRegisteredOriginal(artifactId, 'indexed-invoice-original', invoiceOriginalLimit,
+    return this.#readRegisteredOriginal(artifactId, 'indexed-invoice-original', 8 * 1024 * 1024,
       offset => indexedInvoiceOriginalMessage(artifactId, offset), result => {
         const {mediaType} = result
         if (result.artifactId === artifactId
@@ -1258,6 +1258,29 @@ export class AntifraudGatewayClient {
     }
     assertSha3_384EvidenceContentId(manifestVersion)
     return {invoiceReference, issuerReference, invoiceVersion: manifestVersion}
+  }
+
+  /** Pin the provider result before the Gateway binds it to the holder's index. */
+  async linkRegisteredInvoice({providerReference, documentReference}: InvoiceLinkSelection) {
+    if (!documentProviderReference.test(providerReference) || !documentProviderReference.test(documentReference)) {
+      throw new TypeError('Invalid provider invoice reference.')
+    }
+    const selection = {providerReference, documentReference}
+    const preview = await this.#prepareInvoiceCommunication(indexedInvoiceLinkMessage(selection), 'preview')
+    await preview.submit()
+    const {artifactId, mediaType} = (await preview.readReply()).result
+    if (typeof artifactId !== 'string'
+      || (mediaType !== 'application/pdf' && mediaType !== 'application/xml' && mediaType !== 'text/xml')) {
+      throw new Error('The linked invoice preview is unavailable.')
+    }
+    assertSha3_384EvidenceContentId(artifactId)
+    const registration = await this.#prepareInvoiceCommunication(indexedInvoiceLinkMessage(selection, artifactId), 'entry')
+    await registration.submit()
+    const {result} = await registration.readReply()
+    if (result.artifactId !== artifactId || result.mediaType !== mediaType || result.origin !== 'linked') {
+      throw new Error('The invoice link receipt does not identify the previewed version.')
+    }
+    return result
   }
 
   /** File a manual invoice via the enrolled Gateway and return its correlated submission receipt. */

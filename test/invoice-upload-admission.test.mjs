@@ -1,6 +1,8 @@
-// Flow contract: a scoped invoice upload reports the known storage or file safety control, omits upstream diagnostics and never reads a rejected upload. Success requires authoritative readback of the exact submitted bytes. A current Gateway confirms the readback on the upload POST without a generic GET. Registered uploads keep the binary in the DIDComm attachment and accept only a correlated receipt while the portal session is current.
+// Flow contract: a scoped invoice upload reports the known storage or file safety control, omits upstream diagnostics and never reads a rejected upload. Success requires authoritative readback of the exact submitted bytes. A current Gateway confirms the readback on the upload POST without a generic GET. Registered uploads keep the binary in the DIDComm attachment and accept only a correlated receipt while the portal session is current. An external invoice is filed only for the previewed provider version, and the linked receipt remains scoped to the current portal session.
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import {createHash} from 'node:crypto'
+import {buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
 import * as sdk from '../dist/index.js'
 
 const bytes = Buffer.from('%PDF-1.4\n%%EOF\n')
@@ -106,5 +108,55 @@ test('registers a manual invoice over encrypted POST and never falls back to the
     assert.deepEqual(calls, outcome === 'no-custody' ? [] : [
       baseUrl + '/v1/didcomm/communications', baseUrl + '/v1/didcomm/communications/_result',
     ])
+  }
+})
+
+
+test('binds a governed provider invoice to the previewed version over registered POSTs', async () => {
+  const contentId = value => buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').update(value).digest())
+  const artifactId = contentId(bytes)
+  const selection = {providerReference: 'accounting-provider', documentReference: 'invoice:42'}
+  const session = {gatewayAccessToken: 'scoped'}
+  for (const outcome of ['accepted', 'wrong-version', 'withdrawn', 'no-custody']) {
+    let active = true
+    const sealed = []
+    const requests = []
+    let message
+    const custody = {
+      async seal(payload) {
+        message = payload
+        sealed.push(payload.attachments[0].data.json.data[0])
+        assert.equal(payload.attachments.length, 1)
+        return 'header.key.iv.ciphertext.tag'
+      },
+      async openVerifiedReply() {
+        const communicationId = message.body.data[0].id
+        const preview = sealed.length === 1
+        if (!preview && outcome === 'withdrawn') active = false
+        return {inReplyTo: message.id, threadId: message.thid, results: [preview
+          ? {communicationId, preview: {artifactId, mediaType: 'application/pdf'}}
+          : {communicationId, entry: {artifactId: outcome === 'wrong-version' ? contentId('replaced') : artifactId,
+            classification: sdk.invoiceClassification, mediaType: 'application/pdf', origin: 'linked',
+            indexedAt: '2026-12-29T00:00:00.000Z'}}]}
+      },
+    }
+    const response = await sdk.serveRegisteredIndexedInvoiceLink(selection, {
+      gatewayEndpoint: baseUrl, session, refreshSession: async () => active ? session : undefined,
+      resolveInvoiceCommunication: async () => outcome === 'no-custody' ? undefined : custody,
+      async fetch(url, init) {
+        requests.push([init.method, new URL(url).pathname])
+        assert.deepEqual(JSON.parse(init.body), {request:'header.key.iv.ciphertext.tag'})
+        return requests.length % 2 ? new Response(null, {status:202}) : Response.json({response:'reply.key.iv.ciphertext.tag'})
+      },
+    })
+    assert.equal(response.status, outcome === 'accepted' ? 201 : outcome === 'wrong-version' ? 502 : 404)
+    if (outcome === 'no-custody') {assert.deepEqual(requests, []); continue}
+    assert.deepEqual(sealed, [
+      {type:'InvoiceIndex', id:'invoices', meta:{...selection, request:{method:'GET', operation:'preview-indexed-invoice-link'}}},
+      {type:'InvoiceIndex', id:'invoices', meta:{...selection, artifactId, request:{method:'POST', operation:'register-indexed-invoice-link'}}},
+    ])
+    const exchange = [['POST', '/v1/didcomm/communications'], ['POST', '/v1/didcomm/communications/_result']]
+    assert.deepEqual(requests, [...exchange, ...exchange])
+    if (outcome === 'accepted') assert.equal((await response.json()).entry.artifactId, artifactId)
   }
 })

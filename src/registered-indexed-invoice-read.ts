@@ -1,3 +1,5 @@
+import {readInvoiceIndexEntry} from './invoice-upload.js'
+import type {InvoiceLinkSelection} from './invoice-verification-communication.js'
 import {assertSha3_384EvidenceContentId} from 'antifraud-data-utils-ts'
 import {AntifraudGatewayClient, GatewayProtectedRequestError, invoiceIndexCursorShape, type RegisteredInvoiceCommunication} from './antifraud-gateway-client.js'
 
@@ -72,5 +74,26 @@ export async function serveRegisteredIndexedInvoiceRead(query: URLSearchParams, 
       return Response.json({error: 'The invoice service is unavailable.'}, {status: 502, headers})
     }
     return unavailable()
+  }
+}
+
+
+/** File a provider reference already selected from a governed portal connection. */
+export async function serveRegisteredIndexedInvoiceLink(selection: InvoiceLinkSelection, config: Configuration): Promise<Response> {
+  const token = config.session.gatewayAccessToken
+  const isCurrent = async () => (await config.refreshSession())?.gatewayAccessToken === token
+  try {
+    const invoiceCommunication = await config.resolveInvoiceCommunication()
+    if (!invoiceCommunication || !await isCurrent()) return unavailable()
+    const client = new AntifraudGatewayClient({baseUrl: config.gatewayEndpoint, bearerCredential: async () => await isCurrent() ? token : '',
+      invoiceCommunication, allowLocalTestEndpoint: config.allowLoopbackTest === true, ...(config.fetch ? {fetch: config.fetch} : {})})
+    const entry = readInvoiceIndexEntry(await client.linkRegisteredInvoice(selection))
+    if (entry?.origin !== 'linked') throw new Error('Invalid invoice link receipt.')
+    return await isCurrent() ? Response.json({entry}, {status: 201, headers}) : unavailable()
+  } catch (error) {
+    if (!await isCurrent().catch(() => false)) return unavailable()
+    const status = error instanceof GatewayProtectedRequestError && [400, 401, 403, 404, 409].includes(error.status)
+      ? error.status : 502
+    return Response.json({error: 'The provider invoice could not be saved.'}, {status, headers})
   }
 }
