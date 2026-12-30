@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Expose registered invoice issuance support for server-side checkout preflight.
+
 - Use registered encrypted Communications for invoice issuance staging, listing, review and detached proof submission when registered custody is supplied. Verify the manifest and exact originals from bounded chunks before releasing the review.
 
 ## 0.13.0 - 2026-12-30
