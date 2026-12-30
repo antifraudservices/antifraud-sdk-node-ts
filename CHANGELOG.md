@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.0 - 2026-12-30
+
 - Recover a printable invoice annex through registered encrypted Communications, checking the selected version, paper and complete PDF digest.
 
 ## 0.12.0 - 2026-12-29
