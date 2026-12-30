@@ -3,7 +3,7 @@ export type {InvoiceSettlement, InvoiceSettlementBalance, InvoiceSettlementSelec
 import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
 import {correlateInvoiceCommunicationReply, documentSectionReadMessage, documentSectionOriginalMessage, documentSectionLinkMessage, documentSectionUploadMessage,
-  invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage, indexedInvoiceOriginalMessage, indexedInvoiceLinkMessage, type InvoiceLinkSelection,
+  invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage, indexedInvoiceOriginalMessage, indexedInvoiceLinkMessage, type InvoiceLinkSelection, invoiceGrantMessage, type InvoiceGrantCommand,
   type RegisteredOperationResultField, type SectionLinkCommand, type RegisteredCommunicationMessage,
   maximumInvoiceCommunicationEnvelopeBytes, maximumSectionUploadCommunicationEnvelopeBytes, maximumManualInvoiceUploadEnvelopeBytes, requireEncryptedInvoiceCommunication,
   readInvoiceOriginalChunk, invoiceCommunicationChunkSize, type InvoiceCommunicationRepresentation,
@@ -1260,6 +1260,40 @@ export class AntifraudGatewayClient {
     return {invoiceReference, issuerReference, invoiceVersion: manifestVersion}
   }
 
+  /** Run the exact source disclosure action through the enrolled Gateway. */
+  async manageRegisteredInvoiceGrant(command: InvoiceGrantCommand) {
+    const {artifactId, action} = command
+    assertSha3_384EvidenceContentId(artifactId)
+    const field = action === 'list' ? 'page' : action === 'share' ? 'entry' : 'revocation'
+    const ready = await this.#prepareInvoiceCommunication(invoiceGrantMessage(command), field)
+    await ready.submit()
+    const {result} = await ready.readReply()
+    if (action === 'revoke') {
+      if (result.artifactId !== artifactId || result.grantId !== command.disclosureId || result.revoked !== true) {
+        throw new Error('Invalid invoice revocation receipt.')
+      }
+      return undefined
+    }
+    if (action === 'share') {
+      const entry = readManagedInvoiceGrant(result, artifactId)
+      if (entry.expiresAt !== command.expiresAt) throw new Error('Invalid invoice grant expiry.')
+      return entry
+    }
+    const {entries, nextCursor} = result
+    if (!Array.isArray(entries) || entries.length > 25 || (nextCursor !== undefined
+      && (typeof nextCursor !== 'string' || !invoiceIndexCursorShape.test(nextCursor)))) {
+      throw new Error('Invalid invoice grant page.')
+    }
+    return {entries: entries.map(value => {
+      const entry = readManagedInvoiceGrant(value, artifactId)
+      const {recipientReference} = value
+      if (typeof recipientReference !== 'string' || !isDisclosureReference(recipientReference)) {
+        throw new Error('Invalid invoice grant recipient.')
+      }
+      return {...entry, recipientReference}
+    }), ...(nextCursor ? {nextCursor} : {})}
+  }
+
   /** Pin the provider result before the Gateway binds it to the holder's index. */
   async linkRegisteredInvoice({providerReference, documentReference}: InvoiceLinkSelection) {
     if (!documentProviderReference.test(providerReference) || !documentProviderReference.test(documentReference)) {
@@ -1884,4 +1918,15 @@ export class AntifraudGatewayClient {
     }
     throw new Error(message)
   }
+}
+
+
+function readManagedInvoiceGrant(value: unknown, artifactId: string) {
+  if (!value || typeof value !== 'object') throw new Error('Invalid invoice grant receipt.')
+  const {id, artifactId: sourceId, expiresAt} = value as Record<string, unknown>
+  if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/u.test(id) || sourceId !== artifactId
+    || typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt <= 0) {
+    throw new Error('Invalid invoice grant receipt.')
+  }
+  return {id, artifactId, expiresAt}
 }
