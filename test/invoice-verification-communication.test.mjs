@@ -31,6 +31,7 @@ function fixture() {
   let denyOffset
   let sealCount = 0
   const requests = []
+  let archive
   const invoiceCommunication = {
     async seal(message) {
       sealCount++
@@ -41,20 +42,29 @@ function fixture() {
       assert.equal(ciphertext, 'reply.key.iv.ciphertext.tag')
       const communicationId = request.body.data[0].id
       const {meta} = request.attachments[0].data.json.data[0]
+      const prepareArchive = meta.request.operation === 'prepare-indexed-invoice-offline-package'
+      const readArchive = meta.request.operation === 'read-indexed-invoice-offline-package'
+      const archiveMediaType = 'application/vnd.antifraud.offline-invoice+json'
+      if (prepareArchive) archive = {handle: request.id, artifactId, manifestVersion, contentId: artifactId,
+        totalBytes: bytes.length, expiresAt: Math.floor(Date.now() / 1000) + 60, mediaType: archiveMediaType}
+      if (readArchive) {
+        assert.equal(meta.exportHandle, archive.handle)
+        assert.equal(meta.manifestVersion, manifestVersion)
+      }
       const annex = meta.request.operation === 'read-indexed-invoice-annex'
       const annexContentId = corruptChunk && meta.offset > 0 ? id('different complete annex') : artifactId
       const indexed = meta.request.operation === 'read-indexed-invoice-original'
       const result = {inReplyTo: request.id, threadId: request.thid, results: [
-        annex ? {communicationId, annex: {artifactId, annexContentId, manifestVersion, mediaType: 'application/pdf', paper: 'letter'}}
+        prepareArchive || readArchive ? {communicationId, archive} : annex ? {communicationId, annex: {artifactId, annexContentId, manifestVersion, mediaType: 'application/pdf', paper: 'letter'}}
           : indexed ? {communicationId, original: {artifactId, mediaType: 'application/pdf'}} : {communicationId, receipt},
       ], ...changes}
-      if (!annex && !indexed && !['read-invoice-chunk', 'read-disclosed-invoice-chunk'].includes(meta.request.operation)) return result
+      if (!readArchive && !annex && !indexed && !['read-invoice-chunk', 'read-disclosed-invoice-chunk'].includes(meta.request.operation)) return result
       const chunk = Buffer.from(bytes.subarray(meta.offset, meta.offset + 32 * 1024))
       if (corruptChunk && meta.offset > 0) chunk[0] ^= 1
       return {...result, body: {data: [{type: 'Communication', id: communicationId,
-        meta: {artifactId: annex ? annexContentId : artifactId, representation: annex ? 'invoice-proof-annex' : indexed ? 'indexed-invoice-original' : 'invoice-pdf', offset: meta.offset, totalBytes: bytes.length},
+        meta: {artifactId: annex ? annexContentId : artifactId, representation: readArchive ? 'invoice-offline-package' : annex ? 'invoice-proof-annex' : indexed ? 'indexed-invoice-original' : 'invoice-pdf', offset: meta.offset, totalBytes: bytes.length},
         relationships: {attachments: {data: [{type: 'Attachment', id: 'chunk'}]}}}]},
-      attachments: [{id: 'chunk', media_type: 'application/pdf', byte_count: chunk.length,
+      attachments: [{id: 'chunk', media_type: readArchive ? archiveMediaType : 'application/pdf', byte_count: chunk.length,
         data: {base64: chunk.toString('base64url')}}]}
     },
   }
@@ -302,5 +312,23 @@ test('withholds a printable annex unless every encrypted chunk belongs to the ex
     assert.deepEqual(source.sealed.attachments[0].data.json.data[0], {type: 'InvoiceIndex', id: artifactId, meta: {
       manifestVersion, paper: 'letter', offset: 32 * 1024, request: {method: 'GET', operation: 'read-indexed-invoice-annex'},
     }})
+  }
+})
+
+
+test('downloads one frozen offline invoice package and withholds incomplete or changed bytes', async () => {
+  for (const mode of ['success', 'withdrawn', 'tampered']) {
+    const source = fixture()
+    const client = new AntifraudGatewayClient(source.options)
+    if (mode === 'withdrawn') source.denyAfter(32 * 1024)
+    if (mode === 'tampered') source.damageFinalChunk()
+    const read = client.readRegisteredOfflineInvoicePackage({artifactId, manifestVersion})
+    if (mode === 'success') {
+      const file = await read
+      assert.equal(file.fileName, 'invoice-offline.json')
+      assert.deepEqual(Buffer.from(file.bytes), bytes)
+    } else await assert.rejects(read)
+    assert.deepEqual(source.requests.map(({method, path}) => [method, path]),
+      [['POST', submitPath], ['POST', replyPath], ['POST', submitPath], ['POST', replyPath], ['POST', submitPath], ['POST', replyPath]])
   }
 })

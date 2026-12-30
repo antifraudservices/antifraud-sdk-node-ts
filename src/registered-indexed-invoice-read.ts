@@ -24,10 +24,10 @@ export async function serveRegisteredIndexedInvoiceRead(query: URLSearchParams, 
   if (listPage && cursor !== null && !invoiceIndexCursorShape.test(cursor)) {
     return Response.json({error: 'Invalid invoice page.'}, {status: 400, headers})
   }
-  const annex = query.has('offlineFor')
-  const annexOptions = annex ? readProofDownloadQuery(query, ['offlineFor', 'version']) : undefined
-  if (annex && annexOptions?.format !== 'proof-annex') {
-    return Response.json({error: 'Invalid printable invoice annex.'}, {status: 400, headers})
+  const offline = query.has('offlineFor')
+  const offlineOptions = offline ? readProofDownloadQuery(query, ['offlineFor', 'version']) : undefined
+  if (offline && !offlineOptions) {
+    return Response.json({error: 'Invalid offline invoice download.'}, {status: 400, headers})
   }
   const selector = ['artifactId', 'verifyFor', 'verifiedOriginalFor', 'checkoutReceiptFor', 'offlineFor'].find(name => query.has(name))
   const artifactId = selector ? query.get(selector) ?? '' : ''
@@ -37,7 +37,7 @@ export async function serveRegisteredIndexedInvoiceRead(query: URLSearchParams, 
   const requiresVersion = !(proofOnly || indexOriginal)
   if (!listPage) {
     try {
-      if (!artifactId || (!annex && query.size !== (requiresVersion ? 2 : 1)) || (requiresVersion ? !version : version !== null)) {
+      if (!artifactId || (!offline && query.size !== (requiresVersion ? 2 : 1)) || (requiresVersion ? !version : version !== null)) {
         throw new TypeError('The invoice query is invalid.')
       }
       assertSha3_384EvidenceContentId(artifactId)
@@ -71,9 +71,16 @@ export async function serveRegisteredIndexedInvoiceRead(query: URLSearchParams, 
         ? client.readVerifiedIndexedInvoiceCheckoutReceipt(selection)
         : client.readVerifiedIndexedInvoiceOriginal({...selection, representation: artifactId === pdfArtifactId ? 'invoice-pdf' : 'invoice-ubl'})
     }
-    const original = annex && version
-      ? await client.readRegisteredInvoiceAnnex({artifactId, manifestVersion: version, paper: annexOptions?.paper ?? 'a4'})
-      : indexOriginal ? await client.readRegisteredIndexedInvoiceOriginal(artifactId) : await readVerifiedOriginal()
+    const readSelected = () => {
+      if (offlineOptions && version) {
+        const selection = {artifactId, manifestVersion: version}
+        return offlineOptions.format === 'proof-annex'
+          ? client.readRegisteredInvoiceAnnex({...selection, paper: offlineOptions.paper ?? 'a4'})
+          : client.readRegisteredOfflineInvoicePackage(selection)
+      }
+      return indexOriginal ? client.readRegisteredIndexedInvoiceOriginal(artifactId) : readVerifiedOriginal()
+    }
+    const original = await readSelected()
     if (!await isCurrent()) return unavailable()
     return new Response(new Uint8Array(original.bytes), {headers: {...headers, 'content-type': original.mediaType,
       'content-length': String(original.bytes.byteLength), 'content-disposition': 'attachment; filename="' + original.fileName + '"'}})
