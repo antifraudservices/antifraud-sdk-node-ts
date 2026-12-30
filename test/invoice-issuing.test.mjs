@@ -59,6 +59,7 @@ test('approves only a complete exact review and a matching receipt', async () =>
 })
 
 test('uses only registered submit and result POSTs to stage, review and sign', async () => {
+  assert.equal(AntifraudGatewayClient.supportsRegisteredInvoiceIssuance, true)
   const entry = {requestId: 'request:' + 'f'.repeat(64), invoiceReference: valid.invoiceReference, manifestVersion, expiresAt: Date.now() + 60_000}
   const encrypted = 'a.b.c.d.e'
   const operations = []

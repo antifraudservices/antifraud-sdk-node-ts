@@ -567,6 +567,11 @@ export type ClearingHouseItem = Readonly<{
 }>
 
 export class AntifraudGatewayClient {
+  /** Lets the Professional checkout worker reject an older runtime before payment. */
+  static get supportsRegisteredInvoiceIssuance(): true {
+    return true
+  }
+
   readonly #baseUrl: string
   readonly #bearerCredential: GatewayClientOptions['bearerCredential']
   readonly #fetch: typeof globalThis.fetch
