@@ -1,4 +1,5 @@
 import {readInvoiceIndexEntry} from './invoice-upload.js'
+import {readProofDownloadQuery} from './proof-annex-query.js'
 import type {InvoiceGrantCommand, InvoiceLinkSelection} from './invoice-verification-communication.js'
 import {assertSha3_384EvidenceContentId} from 'antifraud-data-utils-ts'
 import {AntifraudGatewayClient, GatewayProtectedRequestError, invoiceIndexCursorShape, type RegisteredInvoiceCommunication} from './antifraud-gateway-client.js'
@@ -23,7 +24,12 @@ export async function serveRegisteredIndexedInvoiceRead(query: URLSearchParams, 
   if (listPage && cursor !== null && !invoiceIndexCursorShape.test(cursor)) {
     return Response.json({error: 'Invalid invoice page.'}, {status: 400, headers})
   }
-  const selector = ['artifactId', 'verifyFor', 'verifiedOriginalFor', 'checkoutReceiptFor'].find(name => query.has(name))
+  const annex = query.has('offlineFor')
+  const annexOptions = annex ? readProofDownloadQuery(query, ['offlineFor', 'version']) : undefined
+  if (annex && annexOptions?.format !== 'proof-annex') {
+    return Response.json({error: 'Invalid printable invoice annex.'}, {status: 400, headers})
+  }
+  const selector = ['artifactId', 'verifyFor', 'verifiedOriginalFor', 'checkoutReceiptFor', 'offlineFor'].find(name => query.has(name))
   const artifactId = selector ? query.get(selector) ?? '' : ''
   const version = query.get('version')
   const proofOnly = selector === 'verifyFor'
@@ -31,7 +37,7 @@ export async function serveRegisteredIndexedInvoiceRead(query: URLSearchParams, 
   const requiresVersion = !(proofOnly || indexOriginal)
   if (!listPage) {
     try {
-      if (!artifactId || query.size !== (requiresVersion ? 2 : 1) || (requiresVersion ? !version : version !== null)) {
+      if (!artifactId || (!annex && query.size !== (requiresVersion ? 2 : 1)) || (requiresVersion ? !version : version !== null)) {
         throw new TypeError('The invoice query is invalid.')
       }
       assertSha3_384EvidenceContentId(artifactId)
@@ -65,7 +71,9 @@ export async function serveRegisteredIndexedInvoiceRead(query: URLSearchParams, 
         ? client.readVerifiedIndexedInvoiceCheckoutReceipt(selection)
         : client.readVerifiedIndexedInvoiceOriginal({...selection, representation: artifactId === pdfArtifactId ? 'invoice-pdf' : 'invoice-ubl'})
     }
-    const original = indexOriginal ? await client.readRegisteredIndexedInvoiceOriginal(artifactId) : await readVerifiedOriginal()
+    const original = annex && version
+      ? await client.readRegisteredInvoiceAnnex({artifactId, manifestVersion: version, paper: annexOptions?.paper ?? 'a4'})
+      : indexOriginal ? await client.readRegisteredIndexedInvoiceOriginal(artifactId) : await readVerifiedOriginal()
     if (!await isCurrent()) return unavailable()
     return new Response(new Uint8Array(original.bytes), {headers: {...headers, 'content-type': original.mediaType,
       'content-length': String(original.bytes.byteLength), 'content-disposition': 'attachment; filename="' + original.fileName + '"'}})
