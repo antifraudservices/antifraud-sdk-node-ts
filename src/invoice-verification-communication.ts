@@ -63,6 +63,13 @@ export function indexedInvoiceOriginalMessage(artifactId: string, offset: number
     request: {method: 'GET', operation: 'read-indexed-invoice-original'}}, 'InvoiceIndex')
 }
 
+export type InvoiceAnnexSelection = Readonly<{artifactId: string; manifestVersion: string; paper: 'a4' | 'letter'}>
+
+export function registeredInvoiceAnnexMessage({artifactId, manifestVersion, paper}: InvoiceAnnexSelection, offset: number) {
+  return invoiceMessage(artifactId, {manifestVersion, paper, offset,
+    request: {method: 'GET', operation: 'read-indexed-invoice-annex'}}, 'InvoiceIndex')
+}
+
 export function invoiceDisclosureDiscoveryMessage(cursor?: string) {
   return invoiceMessage('invoice-disclosure-index', {...(cursor !== undefined ? {cursor} : {}),
     request: {method: 'GET', operation: 'discover-disclosed-invoices'}})
@@ -124,7 +131,7 @@ export type RegisteredCommunicationMessage = ReturnType<typeof invoiceVerificati
 
 function invoiceMessage(artifactId: string, meta: Readonly<{request: Readonly<{method: 'GET' | 'POST' | 'DELETE'; operation: string}>;
   manifestVersion?: string; grantId?: string; ublGrantId?: string; representation?: InvoiceCommunicationRepresentation; recipientReference?: string; expiresAt?: number;
-  offset?: number; cursor?: string; receiptReference?: string; entryId?: string; artifactId?: string}> & Partial<SectionLinkCommand & Pick<ConfidentialArtifactGatewayRequest, 'document' | 'fileName'>>,
+  offset?: number; paper?: InvoiceAnnexSelection['paper']; cursor?: string; receiptReference?: string; entryId?: string; artifactId?: string}> & Partial<SectionLinkCommand & Pick<ConfidentialArtifactGatewayRequest, 'document' | 'fileName'>>,
   type: 'DigitalDocument' | 'Invoice' | 'DocumentSection' | 'InvoiceIndex' = 'DigitalDocument') {
   const id = randomUUID()
   const communicationId = randomUUID()
@@ -159,7 +166,7 @@ function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
-export type RegisteredOperationResultField = 'receipt' | 'settlement' | 'recorded-settlement' | 'sections' | 'page' | 'original' | 'preview' | 'entry' | 'upload' | 'revocation'
+export type RegisteredOperationResultField = 'receipt' | 'settlement' | 'recorded-settlement' | 'sections' | 'page' | 'original' | 'preview' | 'entry' | 'upload' | 'revocation' | 'annex'
 
 export function correlateInvoiceCommunicationReply(payload: unknown, messageId: string, threadId: string,
   communicationId: string, resultField: RegisteredOperationResultField) {
@@ -177,7 +184,7 @@ export function correlateInvoiceCommunicationReply(payload: unknown, messageId: 
 }
 
 export function readInvoiceOriginalChunk(payload: unknown, expected: Readonly<{
-  representation: InvoiceCommunicationRepresentation | 'section-original' | 'indexed-invoice-original'; offset: number;
+  representation: InvoiceCommunicationRepresentation | 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex'; offset: number;
   communicationId: string; artifactId: string; mediaType: string; limit: number; knownLength: number | undefined
 }>) {
   const entries = readDidCommCommunicationBatch(payload)
