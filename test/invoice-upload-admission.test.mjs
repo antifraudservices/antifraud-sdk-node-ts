@@ -1,4 +1,4 @@
-// Flow contract: a scoped invoice upload reports the known storage or file safety control, omits upstream diagnostics and never reads a rejected upload. Success requires authoritative readback of the exact submitted bytes. A current Gateway confirms the readback on the upload POST without a generic GET.
+// Flow contract: a scoped invoice upload reports the known storage or file safety control, omits upstream diagnostics and never reads a rejected upload. Success requires authoritative readback of the exact submitted bytes. A current Gateway confirms the readback on the upload POST without a generic GET. Registered uploads keep the binary in the DIDComm attachment and accept only a correlated receipt while the portal session is current.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import * as sdk from '../dist/index.js'
@@ -53,5 +53,58 @@ test('uses the exact POST readback confirmation without a generic GET fallback',
     assert.equal(calls, 1)
     assert.deepEqual(result, mode === 'verified' ? {status:201, body:{artifactId:expectedId,fileSize:bytes.length}}
       : {status:502, body:{error:'The Gateway did not confirm the original.'}})
+  }
+})
+
+test('registers a manual invoice over encrypted POST and never falls back to the direct upload', async () => {
+  for (const outcome of ['accepted', 'wrong-id', 'wrong-size', 'wrong-media', 'wrong-thread', 'withdrawn', 'no-custody']) {
+    const calls = []
+    let message
+    let expectedId
+    let current = true
+    const envelope = 'header.key.iv.ciphertext.tag'
+    const invoiceCommunication = {
+      async seal(value) {
+        message = value
+        const [operation] = value.attachments[0].data.json.data
+        assert.equal(operation.type, 'InvoiceIndex')
+        assert.equal(operation.id, 'invoices')
+        assert.deepEqual(operation.meta.request, {method: 'POST', operation: 'upload-indexed-invoice'})
+        assert.equal(Object.hasOwn(operation.meta, 'attachment'), false)
+        const attachment = value.attachments[1]
+        assert.equal(value.body.data[0].relationships.attachments.data[0].id, attachment.id)
+        assert.deepEqual(Buffer.from(attachment.data.base64, 'base64url'), bytes)
+        expectedId = operation.meta.document.documents[0].attachment.contentId
+        return envelope
+      },
+      async openVerifiedReply(ciphertext) {
+        assert.equal(ciphertext, envelope)
+        if (outcome === 'withdrawn') current = false
+        return {inReplyTo: message.id, threadId: outcome === 'wrong-thread' ? 'another-thread' : message.thid, results: [{
+          communicationId: message.body.data[0].id, upload: {
+            indexEntry: {artifactId: expectedId, classification: sdk.invoiceClassification, origin: 'uploaded',
+              indexedAt: '2026-12-29T00:00:00.000Z', mediaType: outcome === 'wrong-media' ? 'application/xml' : file.mediaType},
+            originalReadback: {artifactId: outcome === 'wrong-id' ? 'another-original' : expectedId,
+              byteCount: outcome === 'wrong-size' ? 1 : bytes.length},
+          },
+        }]}
+      },
+    }
+    const result = await sdk.uploadInvoiceOriginal(file, {baseUrl, bearerCredential: async () => 'scoped',
+      async fetch(url, init) {
+        calls.push(url)
+        assert.equal(init.method, 'POST')
+        assert.deepEqual(JSON.parse(init.body), {request: envelope})
+        return calls.length === 1 ? new Response(null, {status:202}) : Response.json({response:envelope})
+      }}, {
+      resolveInvoiceCommunication: async () => outcome === 'no-custody' ? undefined : invoiceCommunication,
+      isCurrent: async () => current,
+    })
+    const expected = outcome === 'accepted' ? 201 : ['withdrawn', 'no-custody'].includes(outcome) ? 404 : 502
+    assert.equal(result.status, expected)
+    if (outcome === 'accepted') assert.deepEqual(result.body, {artifactId:expectedId, fileSize:bytes.length})
+    assert.deepEqual(calls, outcome === 'no-custody' ? [] : [
+      baseUrl + '/v1/didcomm/communications', baseUrl + '/v1/didcomm/communications/_result',
+    ])
   }
 })

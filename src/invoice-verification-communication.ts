@@ -6,6 +6,7 @@ export const invoiceCommunicationPath = '/v1/didcomm/communications'
 export const invoiceCommunicationResultPath = invoiceCommunicationPath + '/_result'
 export const maximumInvoiceCommunicationEnvelopeBytes = 128 * 1024
 export const maximumSectionUploadCommunicationEnvelopeBytes = 2 * 1024 * 1024
+export const maximumManualInvoiceUploadEnvelopeBytes = 6 * 1024 * 1024
 
 export const invoiceCommunicationChunkSize = 32 * 1024
 export type InvoiceCommunicationRepresentation = 'invoice-pdf' | 'invoice-ubl' | 'checkout-receipt'
@@ -63,9 +64,18 @@ export function documentSectionLinkMessage(section: string, command: SectionLink
 }
 
 export function documentSectionUploadMessage(section: string, input: ConfidentialArtifactGatewayRequest) {
-  const {attachment, document, fileName} = input
-  const message = invoiceMessage(section, {document, fileName,
-    request: {method: 'POST', operation: 'upload-document-section'}}, 'DocumentSection')
+  const {document, fileName} = input
+  return attachOriginal(invoiceMessage(section, {document, fileName,
+    request: {method: 'POST', operation: 'upload-document-section'}}, 'DocumentSection'), input.attachment)
+}
+
+export function manualInvoiceUploadMessage(input: ConfidentialArtifactGatewayRequest) {
+  const {document, fileName} = input
+  return attachOriginal(invoiceMessage('invoices', {document, fileName,
+    request: {method: 'POST', operation: 'upload-indexed-invoice'}}, 'InvoiceIndex'), input.attachment)
+}
+
+function attachOriginal(message: ReturnType<typeof invoiceMessage>, attachment: ConfidentialArtifactGatewayRequest['attachment']) {
   const [communication] = message.body.data
   return {...message,
     body: {data: [{...communication, relationships: {...communication.relationships,
@@ -114,7 +124,7 @@ function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
-export type RegisteredOperationResultField = 'receipt' | 'settlement' | 'recorded-settlement' | 'sections' | 'page' | 'original' | 'preview' | 'entry'
+export type RegisteredOperationResultField = 'receipt' | 'settlement' | 'recorded-settlement' | 'sections' | 'page' | 'original' | 'preview' | 'entry' | 'upload'
 
 export function correlateInvoiceCommunicationReply(payload: unknown, messageId: string, threadId: string,
   communicationId: string, resultField: RegisteredOperationResultField) {
