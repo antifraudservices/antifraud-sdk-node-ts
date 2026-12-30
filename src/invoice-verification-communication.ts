@@ -37,6 +37,27 @@ export function indexedInvoiceLinkMessage(selection: InvoiceLinkSelection, artif
       : {method: 'POST', operation: 'register-indexed-invoice-link'}}, 'InvoiceIndex')
 }
 
+export type InvoiceGrantCommand = Readonly<{artifactId: string}> & (
+  Readonly<{action: 'list'; cursor?: string}>
+  | Readonly<{action: 'share'; recipientReference: string; expiresAt: number}>
+  | Readonly<{action: 'revoke'; disclosureId: string}>
+)
+
+export function invoiceGrantMessage(command: InvoiceGrantCommand) {
+  const {artifactId} = command
+  switch (command.action) {
+    case 'list':
+      return invoiceMessage(artifactId, {request: {method: 'GET', operation: 'list-indexed-invoice-grants'},
+        ...(command.cursor === undefined ? {} : {cursor: command.cursor})}, 'InvoiceIndex')
+    case 'share':
+      return invoiceMessage(artifactId, {request: {method: 'POST', operation: 'create-indexed-invoice-grant'},
+        recipientReference: command.recipientReference, expiresAt: command.expiresAt}, 'InvoiceIndex')
+    case 'revoke':
+      return invoiceMessage(artifactId, {request: {method: 'DELETE', operation: 'revoke-indexed-invoice-grant'},
+        grantId: command.disclosureId}, 'InvoiceIndex')
+  }
+}
+
 export function indexedInvoiceOriginalMessage(artifactId: string, offset: number) {
   return invoiceMessage(artifactId, {offset,
     request: {method: 'GET', operation: 'read-indexed-invoice-original'}}, 'InvoiceIndex')
@@ -101,8 +122,8 @@ function attachOriginal(message: ReturnType<typeof invoiceMessage>, attachment: 
 
 export type RegisteredCommunicationMessage = ReturnType<typeof invoiceVerificationMessage | typeof documentSectionUploadMessage>
 
-function invoiceMessage(artifactId: string, meta: Readonly<{request: Readonly<{method: 'GET' | 'POST'; operation: string}>;
-  manifestVersion?: string; grantId?: string; ublGrantId?: string; representation?: InvoiceCommunicationRepresentation;
+function invoiceMessage(artifactId: string, meta: Readonly<{request: Readonly<{method: 'GET' | 'POST' | 'DELETE'; operation: string}>;
+  manifestVersion?: string; grantId?: string; ublGrantId?: string; representation?: InvoiceCommunicationRepresentation; recipientReference?: string; expiresAt?: number;
   offset?: number; cursor?: string; receiptReference?: string; entryId?: string; artifactId?: string}> & Partial<SectionLinkCommand & Pick<ConfidentialArtifactGatewayRequest, 'document' | 'fileName'>>,
   type: 'DigitalDocument' | 'Invoice' | 'DocumentSection' | 'InvoiceIndex' = 'DigitalDocument') {
   const id = randomUUID()
@@ -138,7 +159,7 @@ function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
-export type RegisteredOperationResultField = 'receipt' | 'settlement' | 'recorded-settlement' | 'sections' | 'page' | 'original' | 'preview' | 'entry' | 'upload'
+export type RegisteredOperationResultField = 'receipt' | 'settlement' | 'recorded-settlement' | 'sections' | 'page' | 'original' | 'preview' | 'entry' | 'upload' | 'revocation'
 
 export function correlateInvoiceCommunicationReply(payload: unknown, messageId: string, threadId: string,
   communicationId: string, resultField: RegisteredOperationResultField) {

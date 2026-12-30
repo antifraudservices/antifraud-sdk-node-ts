@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Create, list and revoke exact invoice disclosures from portal sessions using registered encrypted Communications.
+
 ## 0.12.0 - 2026-12-29
 
 - Preview and pin provider invoice references through registered encrypted Communications before returning an exact linked index receipt.

@@ -2,7 +2,7 @@
 // its sealed bytes for retries and reply retrieval. Discover the current proof over the same transport. Accept only the checked reply for the same
 // message, thread, Communication and invoice. A trusted BFF retrieves the complete PDF through
 // encrypted chunks, withholds partial bytes, and never uses a Gateway file GET. A delegated BFF
-// selects the live grant rather than borrowing the index holder session. An index page requires the same current portal session before and after the exchange. An exact indexed file can be downloaded independently of issuer proof only after all encrypted chunks match its content identifier.
+// selects the live grant rather than borrowing the index holder session. An index page requires the same current portal session before and after the exchange. An exact indexed file can be downloaded independently of issuer proof only after all encrypted chunks match its content identifier. A portal issues, lists and revokes only an exact scoped invoice grant over registered POST.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -243,4 +243,40 @@ test('streams only the complete indexed original from the portal after verifying
       assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes)
     } else assert.doesNotMatch(await response.text(), /%PDF/u)
   }
+})
+
+
+test('uses one registered session to create, list and revoke exact invoice grants', async () => {
+  const session = {gatewayAccessToken: 'buyer-session'}
+  const expiresAt = Date.now() + 60_000
+  const disclosure = {artifactId, expiresAt, id:'e623f8a1-663c-8aa1-a860-a3434a8e4d69'}
+  const recipientReference = 'erp:registered'
+  for (const [action, fields, operation, method, expected, result] of [
+    ['share', {expiresAt, recipientReference}, 'create-indexed-invoice-grant', 'POST', 201, {entry: disclosure}],
+    ['list', {cursor:'cursor-2'}, 'list-indexed-invoice-grants', 'GET', 200, {page:{entries:[{...disclosure, recipientReference}]}}],
+    ['revoke', {disclosureId:disclosure.id}, 'revoke-indexed-invoice-grant', 'DELETE', 204,
+      {revocation:{grantId:disclosure.id, artifactId, revoked:true}}],
+    ['revoke', {disclosureId:disclosure.id}, 'revoke-indexed-invoice-grant', 'DELETE', 502,
+      {revocation:{grantId:disclosure.id, artifactId:ublArtifactId, revoked:true}}],
+  ]) {
+    const source = fixture()
+    source.changeReply({results:[{...result, get communicationId() {return source.sealed.body.data[0].id}}]})
+    const response = await sdk.serveRegisteredInvoiceGrant({action, artifactId, ...fields}, {
+      gatewayEndpoint: baseUrl, session, refreshSession: async () => session,
+      resolveInvoiceCommunication: async () => source.options.invoiceCommunication, fetch: source.options.fetch,
+    })
+    assert.equal(response.status, expected)
+    const metadata = {...fields}
+    if (metadata.disclosureId) {metadata.grantId = metadata.disclosureId; delete metadata.disclosureId}
+    assert.deepEqual(source.sealed.attachments[0].data.json.data, [{type:'InvoiceIndex', id:artifactId,
+      meta:{...metadata, request:{method, operation}}}])
+    assert.deepEqual(source.requests.map(({method,path}) => [method,path]), [['POST',submitPath], ['POST',replyPath]])
+    if (expected === 201) assert.equal((await response.json()).id, disclosure.id)
+    if (expected === 200) assert.equal((await response.json()).entries[0].recipientReference, recipientReference)
+  }
+  const unavailable = await sdk.serveRegisteredInvoiceGrant({action:'list', artifactId}, {
+    gatewayEndpoint: baseUrl, session, refreshSession: async () => session,
+    resolveInvoiceCommunication: async () => undefined, fetch: () => assert.fail('No raw fallback'),
+  })
+  assert.equal(unavailable.status, 404)
 })

@@ -1,5 +1,5 @@
 import {readInvoiceIndexEntry} from './invoice-upload.js'
-import type {InvoiceLinkSelection} from './invoice-verification-communication.js'
+import type {InvoiceGrantCommand, InvoiceLinkSelection} from './invoice-verification-communication.js'
 import {assertSha3_384EvidenceContentId} from 'antifraud-data-utils-ts'
 import {AntifraudGatewayClient, GatewayProtectedRequestError, invoiceIndexCursorShape, type RegisteredInvoiceCommunication} from './antifraud-gateway-client.js'
 
@@ -95,5 +95,28 @@ export async function serveRegisteredIndexedInvoiceLink(selection: InvoiceLinkSe
     const status = error instanceof GatewayProtectedRequestError && [400, 401, 403, 404, 409].includes(error.status)
       ? error.status : 502
     return Response.json({error: 'The provider invoice could not be saved.'}, {status, headers})
+  }
+}
+
+
+/** Execute a disclosure action already validated against the portal session and its connections. */
+export async function serveRegisteredInvoiceGrant(command: InvoiceGrantCommand, config: Configuration): Promise<Response> {
+  const token = config.session.gatewayAccessToken
+  const isCurrent = async () => (await config.refreshSession())?.gatewayAccessToken === token
+  const denied = (status: number) => Response.json({error: 'Invoice sharing is unavailable.'}, {status, headers})
+  try {
+    const invoiceCommunication = await config.resolveInvoiceCommunication()
+    if (!invoiceCommunication || !await isCurrent()) return denied(404)
+    const client = new AntifraudGatewayClient({baseUrl: config.gatewayEndpoint, bearerCredential: async () => await isCurrent() ? token : '',
+      invoiceCommunication, allowLocalTestEndpoint: config.allowLoopbackTest === true, ...(config.fetch ? {fetch: config.fetch} : {})})
+    const result = await client.manageRegisteredInvoiceGrant(command)
+    if (!await isCurrent()) return denied(404)
+    if (command.action === 'revoke') return new Response(null, {status: 204, headers})
+    return Response.json(result, {status: command.action === 'share' ? 201 : 200, headers})
+  } catch (error) {
+    if (!await isCurrent().catch(() => false)) return denied(404)
+    const status = error instanceof GatewayProtectedRequestError && [400, 401, 403, 404, 409].includes(error.status)
+      ? error.status : 502
+    return denied(status)
   }
 }
