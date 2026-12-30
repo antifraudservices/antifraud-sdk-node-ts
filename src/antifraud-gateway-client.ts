@@ -3,9 +3,9 @@ export type {InvoiceSettlement, InvoiceSettlementBalance, InvoiceSettlementSelec
 import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
 import {correlateInvoiceCommunicationReply, documentSectionReadMessage, documentSectionOriginalMessage, documentSectionLinkMessage, documentSectionUploadMessage,
-  invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage,
+  invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage,
   type RegisteredOperationResultField, type SectionLinkCommand, type RegisteredCommunicationMessage,
-  maximumInvoiceCommunicationEnvelopeBytes, maximumSectionUploadCommunicationEnvelopeBytes, requireEncryptedInvoiceCommunication,
+  maximumInvoiceCommunicationEnvelopeBytes, maximumSectionUploadCommunicationEnvelopeBytes, maximumManualInvoiceUploadEnvelopeBytes, requireEncryptedInvoiceCommunication,
   readInvoiceOriginalChunk, invoiceCommunicationChunkSize, type InvoiceCommunicationRepresentation,
   type RegisteredInvoiceCommunication} from './invoice-verification-communication.js'
 export type {RegisteredInvoiceCommunication} from './invoice-verification-communication.js'
@@ -57,7 +57,7 @@ export type ServiceBookingDecisionReceipt = Readonly<{
 }>
 
 export class GatewayProtectedRequestError extends Error {
-  constructor(operation: 'verification' | 'booking decision' | 'document disclosure' | 'linked document registration' | 'agreement approval' | 'education booklet' | 'document sections' | 'document section upload' | 'fulfillment acceptance' | 'invoice issuance' | 'invoice settlement', readonly status: number) {
+  constructor(operation: 'verification' | 'booking decision' | 'document disclosure' | 'linked document registration' | 'agreement approval' | 'education booklet' | 'document sections' | 'document section upload' | 'invoice upload' | 'fulfillment acceptance' | 'invoice issuance' | 'invoice settlement', readonly status: number) {
     super(`Gateway ${operation} failed with HTTP ${status}.`)
   }
 }
@@ -1031,7 +1031,7 @@ export class AntifraudGatewayClient {
   }
 
   async #uploadRegisteredSection(section: string, input: ConfidentialArtifactGatewayRequest) {
-    const ready = await this.#prepareInvoiceCommunication(documentSectionUploadMessage(section, input), 'entry', true)
+    const ready = await this.#prepareInvoiceCommunication(documentSectionUploadMessage(section, input), 'entry', 'section')
     await ready.submit()
     return (await ready.readReply()).result
   }
@@ -1235,6 +1235,13 @@ export class AntifraudGatewayClient {
     return {invoiceReference, issuerReference, invoiceVersion: manifestVersion}
   }
 
+  /** File a manual invoice via the enrolled Gateway and return its correlated submission receipt. */
+  async uploadRegisteredInvoice(input: ConfidentialArtifactGatewayRequest) {
+    const ready = await this.#prepareInvoiceCommunication(manualInvoiceUploadMessage(input), 'upload', 'invoice')
+    await ready.submit()
+    return (await ready.readReply()).result
+  }
+
   /** Prepare proof discovery or an exact-version check. Reuse the sealed request on retry. */
   async prepareIndexedInvoiceVerification(artifactId: string, manifestVersion?: string) {
     assertSha3_384EvidenceContentId(artifactId)
@@ -1245,14 +1252,15 @@ export class AntifraudGatewayClient {
   }
 
   async #prepareInvoiceCommunication(message: RegisteredCommunicationMessage,
-    resultField: RegisteredOperationResultField = 'receipt', sectionUpload = false) {
+    resultField: RegisteredOperationResultField = 'receipt', upload?: 'section' | 'invoice') {
     const communication = this.#invoiceCommunication
     if (!communication) throw new Error('Registered invoice Communications are unavailable.')
     this.#requireProtectedEndpoint(invoiceCommunicationPath, 'invoice verification')
     const {id, thid, body: {data: [{id: communicationId}]}} = message
-    const limit = sectionUpload ? maximumSectionUploadCommunicationEnvelopeBytes : maximumInvoiceCommunicationEnvelopeBytes
+    const limit = upload === 'invoice' ? maximumManualInvoiceUploadEnvelopeBytes
+      : upload === 'section' ? maximumSectionUploadCommunicationEnvelopeBytes : maximumInvoiceCommunicationEnvelopeBytes
     const envelope = {request: requireEncryptedInvoiceCommunication(await communication.seal(message), limit)}
-    const purpose = sectionUpload ? 'document section upload' : 'document disclosure'
+    const purpose = upload === 'invoice' ? 'invoice upload' : upload === 'section' ? 'document section upload' : 'document disclosure'
     return {
       submit: async () => {
         const response = await this.#requestProtectedDocument(invoiceCommunicationPath, 'POST', envelope, purpose)
@@ -1758,7 +1766,7 @@ export class AntifraudGatewayClient {
 
   async #requestProtectedDocument(
     path: string, method: 'GET' | 'POST' | 'DELETE', body?: object,
-    operation: 'document disclosure' | 'linked document registration' | 'agreement approval' | 'education booklet' | 'document sections' | 'document section upload' | 'fulfillment acceptance' | 'invoice issuance' | 'invoice settlement' = 'document disclosure',
+    operation: 'document disclosure' | 'linked document registration' | 'agreement approval' | 'education booklet' | 'document sections' | 'document section upload' | 'invoice upload' | 'fulfillment acceptance' | 'invoice issuance' | 'invoice settlement' = 'document disclosure',
     pagination?: string | URLSearchParams,
   ): Promise<Response> {
     this.#requireProtectedEndpoint(path, operation)
@@ -1767,7 +1775,7 @@ export class AntifraudGatewayClient {
     const response = await this.#authorizedFetch(target, method, body, true)
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined)
-      const rejection = operation === 'document section upload' && readDocumentUploadRejection(response)
+      const rejection = (operation === 'document section upload' || operation === 'invoice upload') && readDocumentUploadRejection(response)
       throw rejection || new GatewayProtectedRequestError(operation, response.status)
     }
     return response
