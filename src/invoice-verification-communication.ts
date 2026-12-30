@@ -6,6 +6,8 @@ export const invoiceCommunicationPath = '/v1/didcomm/communications'
 export const invoiceCommunicationResultPath = invoiceCommunicationPath + '/_result'
 export const maximumInvoiceCommunicationEnvelopeBytes = 128 * 1024
 export const maximumSectionUploadCommunicationEnvelopeBytes = 2 * 1024 * 1024
+export const maximumOfflinePackageReplyEnvelopeBytes = 768 * 1024
+export const offlineInvoicePackageChunkSize = 256 * 1024
 export const maximumManualInvoiceUploadEnvelopeBytes = 6 * 1024 * 1024
 
 export const invoiceCommunicationChunkSize = 32 * 1024
@@ -195,7 +197,7 @@ export function correlateInvoiceCommunicationReply(payload: unknown, messageId: 
 
 export function readInvoiceOriginalChunk(payload: unknown, expected: Readonly<{
   representation: InvoiceCommunicationRepresentation | 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package'; offset: number;
-  communicationId: string; artifactId: string; mediaType: string; limit: number; knownLength: number | undefined
+  communicationId: string; artifactId: string; mediaType: string; limit: number; knownLength: number | undefined; chunkBytes?: number
 }>) {
   const entries = readDidCommCommunicationBatch(payload)
   const [entry] = entries
@@ -208,7 +210,7 @@ export function readInvoiceOriginalChunk(payload: unknown, expected: Readonly<{
     || meta.offset !== expected.offset || typeof meta.totalBytes !== 'number' || !Number.isSafeInteger(meta.totalBytes)
     || meta.totalBytes <= expected.offset || meta.totalBytes > expected.limit
     || (expected.knownLength !== undefined && meta.totalBytes !== expected.knownLength)
-    || attachment.byte_count !== Math.min(invoiceCommunicationChunkSize, meta.totalBytes - expected.offset)) {
+    || attachment.byte_count !== Math.min(expected.chunkBytes ?? invoiceCommunicationChunkSize, meta.totalBytes - expected.offset)) {
     throw new Error('The expected original attachment is unavailable.')
   }
   const bytes = Buffer.from(attachment.data.base64, 'base64url')

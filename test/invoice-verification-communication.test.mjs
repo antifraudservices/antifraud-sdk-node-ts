@@ -23,7 +23,7 @@ const receipt = {status: 'verified', artifactId, manifestVersion, verifiedOrigin
 const expected = {manifestVersion, invoiceReference: receipt.invoiceReference, issuerReference: receipt.issuerReference,
   pdfArtifactId: artifactId, ublArtifactId}
 
-function fixture() {
+function fixture(archiveChunkBytes = 32 * 1024) {
   let request
   let changes = {}
   let revoked = false
@@ -32,6 +32,8 @@ function fixture() {
   let sealCount = 0
   const requests = []
   let archive
+  const packageBytes = archiveChunkBytes > 32 * 1024
+    ? Buffer.concat([bytes, Buffer.alloc(archiveChunkBytes, 65)]) : bytes
   const invoiceCommunication = {
     async seal(message) {
       sealCount++
@@ -45,8 +47,9 @@ function fixture() {
       const prepareArchive = meta.request.operation === 'prepare-indexed-invoice-offline-package'
       const readArchive = meta.request.operation === 'read-indexed-invoice-offline-package'
       const archiveMediaType = 'application/vnd.antifraud.offline-invoice+json'
-      if (prepareArchive) archive = {handle: request.id, artifactId, manifestVersion, contentId: artifactId,
-        totalBytes: bytes.length, expiresAt: Math.floor(Date.now() / 1000) + 60, mediaType: archiveMediaType}
+      if (prepareArchive) archive = {handle: request.id, artifactId, manifestVersion, contentId: id(packageBytes),
+        totalBytes: packageBytes.length, expiresAt: Math.floor(Date.now() / 1000) + 60, mediaType: archiveMediaType,
+        ...(archiveChunkBytes > 32 * 1024 ? {chunkBytes: archiveChunkBytes} : {})}
       if (readArchive) {
         assert.equal(meta.exportHandle, archive.handle)
         assert.equal(meta.manifestVersion, manifestVersion)
@@ -59,10 +62,12 @@ function fixture() {
           : indexed ? {communicationId, original: {artifactId, mediaType: 'application/pdf'}} : {communicationId, receipt},
       ], ...changes}
       if (!readArchive && !annex && !indexed && !['read-invoice-chunk', 'read-disclosed-invoice-chunk'].includes(meta.request.operation)) return result
-      const chunk = Buffer.from(bytes.subarray(meta.offset, meta.offset + 32 * 1024))
+      const original = readArchive ? packageBytes : bytes
+      const limit = readArchive ? archiveChunkBytes : 32 * 1024
+      const chunk = Buffer.from(original.subarray(meta.offset, meta.offset + limit))
       if (corruptChunk && meta.offset > 0) chunk[0] ^= 1
       return {...result, body: {data: [{type: 'Communication', id: communicationId,
-        meta: {artifactId: annex ? annexContentId : artifactId, representation: readArchive ? 'invoice-offline-package' : annex ? 'invoice-proof-annex' : indexed ? 'indexed-invoice-original' : 'invoice-pdf', offset: meta.offset, totalBytes: bytes.length},
+        meta: {artifactId: readArchive ? archive.contentId : annex ? annexContentId : artifactId, representation: readArchive ? 'invoice-offline-package' : annex ? 'invoice-proof-annex' : indexed ? 'indexed-invoice-original' : 'invoice-pdf', offset: meta.offset, totalBytes: original.length},
         relationships: {attachments: {data: [{type: 'Attachment', id: 'chunk'}]}}}]},
       attachments: [{id: 'chunk', media_type: readArchive ? archiveMediaType : 'application/pdf', byte_count: chunk.length,
         data: {base64: chunk.toString('base64url')}}]}
@@ -331,4 +336,14 @@ test('downloads one frozen offline invoice package and withholds incomplete or c
     assert.deepEqual(source.requests.map(({method, path}) => [method, path]),
       [['POST', submitPath], ['POST', replyPath], ['POST', submitPath], ['POST', replyPath], ['POST', submitPath], ['POST', replyPath]])
   }
+})
+
+
+test('uses bounded large replies for a prepared package while keeping the complete digest check', async () => {
+  const source = fixture(256 * 1024)
+  const client = new AntifraudGatewayClient(source.options)
+  const file = await client.readRegisteredOfflineInvoicePackage({artifactId, manifestVersion})
+  assert.deepEqual(Buffer.from(file.bytes), Buffer.concat([bytes, Buffer.alloc(256 * 1024, 65)]))
+  assert.equal(source.requests.length, 6)
+  assert.equal(source.sealed.attachments[0].data.json.data[0].meta.offset, 256 * 1024)
 })
