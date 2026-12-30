@@ -21,13 +21,15 @@ export async function serveRegisteredIndexedInvoiceRead(query: URLSearchParams, 
   if (listPage && cursor !== null && !invoiceIndexCursorShape.test(cursor)) {
     return Response.json({error: 'Invalid invoice page.'}, {status: 400, headers})
   }
-  const selector = ['verifyFor', 'verifiedOriginalFor', 'checkoutReceiptFor'].find(name => query.has(name))
+  const selector = ['artifactId', 'verifyFor', 'verifiedOriginalFor', 'checkoutReceiptFor'].find(name => query.has(name))
   const artifactId = selector ? query.get(selector) ?? '' : ''
   const version = query.get('version')
   const proofOnly = selector === 'verifyFor'
+  const indexOriginal = selector === 'artifactId'
+  const requiresVersion = !(proofOnly || indexOriginal)
   if (!listPage) {
     try {
-      if (!artifactId || query.size !== (proofOnly ? 1 : 2) || (proofOnly ? version !== null : !version)) {
+      if (!artifactId || query.size !== (requiresVersion ? 2 : 1) || (requiresVersion ? !version : version !== null)) {
         throw new TypeError('The invoice query is invalid.')
       }
       assertSha3_384EvidenceContentId(artifactId)
@@ -42,7 +44,7 @@ export async function serveRegisteredIndexedInvoiceRead(query: URLSearchParams, 
   try {
     const invoiceCommunication = await config.resolveInvoiceCommunication()
     if (!invoiceCommunication || !await isCurrent()) return unavailable()
-    const client = new AntifraudGatewayClient({baseUrl: config.gatewayEndpoint, bearerCredential: async () => token,
+    const client = new AntifraudGatewayClient({baseUrl: config.gatewayEndpoint, bearerCredential: async () => await isCurrent() ? token : '',
       invoiceCommunication, allowLocalTestEndpoint: config.allowLoopbackTest === true, ...(config.fetch ? {fetch: config.fetch} : {})})
     if (listPage) {
       const page = await client.listIndexedInvoices(cursor ?? undefined)
@@ -53,12 +55,15 @@ export async function serveRegisteredIndexedInvoiceRead(query: URLSearchParams, 
       return await isCurrent() ? Response.json(proof, {headers}) : unavailable()
     }
 
-    const {invoiceReference, manifestVersion, issuerReference, pdfArtifactId} =
-      await client.readVerifiedIndexedInvoiceRepresentations(artifactId, version ?? undefined)
-    const selection = {artifactId, invoiceReference, manifestVersion, issuerReference}
-    const original = selector === 'checkoutReceiptFor'
-      ? await client.readVerifiedIndexedInvoiceCheckoutReceipt(selection)
-      : await client.readVerifiedIndexedInvoiceOriginal({...selection, representation: artifactId === pdfArtifactId ? 'invoice-pdf' : 'invoice-ubl'})
+    const readVerifiedOriginal = async () => {
+      const {invoiceReference, manifestVersion, issuerReference, pdfArtifactId} =
+        await client.readVerifiedIndexedInvoiceRepresentations(artifactId, version ?? undefined)
+      const selection = {artifactId, invoiceReference, manifestVersion, issuerReference}
+      return selector === 'checkoutReceiptFor'
+        ? client.readVerifiedIndexedInvoiceCheckoutReceipt(selection)
+        : client.readVerifiedIndexedInvoiceOriginal({...selection, representation: artifactId === pdfArtifactId ? 'invoice-pdf' : 'invoice-ubl'})
+    }
+    const original = indexOriginal ? await client.readRegisteredIndexedInvoiceOriginal(artifactId) : await readVerifiedOriginal()
     if (!await isCurrent()) return unavailable()
     return new Response(new Uint8Array(original.bytes), {headers: {...headers, 'content-type': original.mediaType,
       'content-length': String(original.bytes.byteLength), 'content-disposition': 'attachment; filename="' + original.fileName + '"'}})
