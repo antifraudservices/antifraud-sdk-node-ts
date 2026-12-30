@@ -3,7 +3,7 @@ export type {InvoiceSettlement, InvoiceSettlementBalance, InvoiceSettlementSelec
 import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
 import {correlateInvoiceCommunicationReply, documentSectionReadMessage, documentSectionOriginalMessage, documentSectionLinkMessage, documentSectionUploadMessage,
-  invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage, indexedInvoiceOriginalMessage, indexedInvoiceLinkMessage, type InvoiceLinkSelection, invoiceGrantMessage, type InvoiceGrantCommand,
+  invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage, indexedInvoiceOriginalMessage, indexedInvoiceLinkMessage, type InvoiceLinkSelection, invoiceGrantMessage, type InvoiceGrantCommand, registeredInvoiceAnnexMessage, type InvoiceAnnexSelection,
   type RegisteredOperationResultField, type SectionLinkCommand, type RegisteredCommunicationMessage,
   maximumInvoiceCommunicationEnvelopeBytes, maximumSectionUploadCommunicationEnvelopeBytes, maximumManualInvoiceUploadEnvelopeBytes, requireEncryptedInvoiceCommunication,
   readInvoiceOriginalChunk, invoiceCommunicationChunkSize, type InvoiceCommunicationRepresentation,
@@ -1031,27 +1031,47 @@ export class AntifraudGatewayClient {
       })
   }
 
+  /** Read an annex whose full digest is bound to the selected invoice, proof version and paper. */
+  async readRegisteredInvoiceAnnex(selection: InvoiceAnnexSelection): Promise<OriginalArtifact> {
+    const {artifactId, manifestVersion, paper} = selection
+    assertSha3_384EvidenceContentId(artifactId)
+    assertSha3_384EvidenceContentId(manifestVersion)
+    if (paper !== 'a4' && paper !== 'letter') throw new TypeError('Invalid annex paper.')
+    return this.#readRegisteredOriginal(artifactId, 'invoice-proof-annex', 8 * 1024 * 1024,
+      offset => registeredInvoiceAnnexMessage(selection, offset), result => {
+        if (result.artifactId !== artifactId || result.manifestVersion !== manifestVersion || result.paper !== paper
+          || result.mediaType !== 'application/pdf' || typeof result.annexContentId !== 'string') return
+        assertSha3_384EvidenceContentId(result.annexContentId)
+        return {contentId: result.annexContentId, mediaType: result.mediaType, fileName: 'invoice-signature-annex.pdf'}
+      })
+  }
+
   async #readRegisteredOriginal(
-    artifactId: string, representation: 'section-original' | 'indexed-invoice-original', limit: number,
+    artifactId: string, representation: 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex', limit: number,
     message: (offset: number) => RegisteredCommunicationMessage,
-    identify: (result: Record<string, unknown>) => Omit<OriginalArtifact, 'bytes'> | undefined,
+    identify: (result: Record<string, unknown>) => (Omit<OriginalArtifact, 'bytes'> & {contentId?: string}) | undefined,
   ): Promise<OriginalArtifact> {
     let original: OriginalArtifact | undefined
+    let resolvedContentId: string | undefined
+    const field = representation === 'invoice-proof-annex' ? 'annex' : 'original'
     for (let offset = 0; offset < (original?.bytes.byteLength ?? 1); offset += invoiceCommunicationChunkSize) {
-      const request = await this.#prepareInvoiceCommunication(message(offset), 'original')
+      const request = await this.#prepareInvoiceCommunication(message(offset), field)
       await request.submit()
       const {reply, communicationId, result} = await request.readReply()
       const identity = identify(result)
-      if (!identity || (original && (identity.mediaType !== original.mediaType || identity.fileName !== original.fileName))) {
+      if (!identity) throw new Error('The expected indexed original is unavailable.')
+      const {mediaType, fileName, contentId = artifactId} = identity
+      resolvedContentId ??= contentId
+      if (contentId !== resolvedContentId || (original && (mediaType !== original.mediaType || fileName !== original.fileName))) {
         throw new Error('The expected indexed original is unavailable.')
       }
-      const part = readInvoiceOriginalChunk(reply, {communicationId, artifactId, representation,
-        offset, mediaType: identity.mediaType, limit, knownLength: original?.bytes.byteLength})
-      original ??= {...identity, bytes: new Uint8Array(part.totalBytes)}
+      const part = readInvoiceOriginalChunk(reply, {communicationId, artifactId: resolvedContentId, representation,
+        offset, mediaType, limit, knownLength: original?.bytes.byteLength})
+      original ??= {mediaType, fileName, bytes: new Uint8Array(part.totalBytes)}
       original.bytes.set(part.bytes, offset)
     }
-    if (!original) throw new Error('The expected indexed original is unavailable.')
-    assertSha3_384EvidenceContentIdMatchesDigest(artifactId, createHash('sha3-384').update(original.bytes).digest('base64'))
+    if (!original || !resolvedContentId) throw new Error('The expected indexed original is unavailable.')
+    assertSha3_384EvidenceContentIdMatchesDigest(resolvedContentId, createHash('sha3-384').update(original.bytes).digest('base64'))
     return Object.freeze(original)
   }
 
