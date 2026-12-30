@@ -5,6 +5,7 @@ import {readDocumentUploadRejection} from './document-upload-feedback.js'
 import {correlateInvoiceCommunicationReply, documentSectionReadMessage, documentSectionOriginalMessage, documentSectionLinkMessage, documentSectionUploadMessage,
   invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage, indexedInvoiceOriginalMessage, indexedInvoiceLinkMessage, type InvoiceLinkSelection, invoiceGrantMessage, type InvoiceGrantCommand, registeredInvoiceAnnexMessage, type InvoiceAnnexSelection,
   registeredOfflineInvoicePackageMessage, offlineInvoicePackageMediaType, type OfflineInvoicePackageSelection,
+  maximumOfflinePackageReplyEnvelopeBytes, offlineInvoicePackageChunkSize,
   type RegisteredOperationResultField, type SectionLinkCommand, type RegisteredCommunicationMessage,
   maximumInvoiceCommunicationEnvelopeBytes, maximumSectionUploadCommunicationEnvelopeBytes, maximumManualInvoiceUploadEnvelopeBytes, requireEncryptedInvoiceCommunication,
   readInvoiceOriginalChunk, invoiceCommunicationChunkSize, type InvoiceCommunicationRepresentation,
@@ -1057,12 +1058,14 @@ export class AntifraudGatewayClient {
     const request = await this.#prepareInvoiceCommunication(message, 'archive')
     await request.submit()
     const {result: archive} = await request.readReply()
-    const {contentId, expiresAt, totalBytes} = archive
+    const {contentId, expiresAt, totalBytes, chunkBytes = invoiceCommunicationChunkSize} = archive
     const matches = (candidate: Record<string, unknown>) =>
       candidate.artifactId === artifactId && candidate.manifestVersion === manifestVersion && candidate.handle === message.id
       && candidate.mediaType === offlineInvoicePackageMediaType && candidate.contentId === contentId
       && candidate.expiresAt === expiresAt && candidate.totalBytes === totalBytes
-    if (!matches(archive) || typeof contentId !== 'string' || typeof totalBytes !== 'number' || !Number.isSafeInteger(totalBytes)
+      && (candidate.chunkBytes ?? invoiceCommunicationChunkSize) === chunkBytes
+    if (!matches(archive) || (chunkBytes !== invoiceCommunicationChunkSize && chunkBytes !== offlineInvoicePackageChunkSize)
+      || typeof contentId !== 'string' || typeof totalBytes !== 'number' || !Number.isSafeInteger(totalBytes)
       || totalBytes <= 0 || totalBytes > maximum || typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt)
       || expiresAt <= Math.floor(Date.now() / 1000)) {
       throw new Error('The expected offline invoice package is unavailable.')
@@ -1070,7 +1073,7 @@ export class AntifraudGatewayClient {
     assertSha3_384EvidenceContentId(contentId)
     const original = await this.#readRegisteredOriginal(contentId, 'invoice-offline-package', totalBytes,
       offset => registeredOfflineInvoicePackageMessage(selection, {exportHandle: message.id, offset}),
-      result => matches(result) ? {mediaType: offlineInvoicePackageMediaType, fileName: 'invoice-offline.json'} : undefined)
+      result => matches(result) ? {mediaType: offlineInvoicePackageMediaType, fileName: 'invoice-offline.json'} : undefined, chunkBytes)
     if (original.bytes.byteLength !== totalBytes || expiresAt <= Math.floor(Date.now() / 1000)) {
       throw new Error('The expected offline invoice package is unavailable.')
     }
@@ -1081,12 +1084,14 @@ export class AntifraudGatewayClient {
     artifactId: string, representation: 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package', limit: number,
     message: (offset: number) => RegisteredCommunicationMessage,
     identify: (result: Record<string, unknown>) => (Omit<OriginalArtifact, 'bytes'> & {contentId?: string}) | undefined,
+    chunkBytes = invoiceCommunicationChunkSize,
   ): Promise<OriginalArtifact> {
     let original: OriginalArtifact | undefined
     let resolvedContentId: string | undefined
     const field = representation === 'invoice-proof-annex' ? 'annex' : representation === 'invoice-offline-package' ? 'archive' : 'original'
-    for (let offset = 0; offset < (original?.bytes.byteLength ?? 1); offset += invoiceCommunicationChunkSize) {
-      const request = await this.#prepareInvoiceCommunication(message(offset), field)
+    const replyLimit = chunkBytes === offlineInvoicePackageChunkSize ? maximumOfflinePackageReplyEnvelopeBytes : undefined
+    for (let offset = 0; offset < (original?.bytes.byteLength ?? 1); offset += chunkBytes) {
+      const request = await this.#prepareInvoiceCommunication(message(offset), field, undefined, replyLimit)
       await request.submit()
       const {reply, communicationId, result} = await request.readReply()
       const identity = identify(result)
@@ -1097,7 +1102,7 @@ export class AntifraudGatewayClient {
         throw new Error('The expected indexed original is unavailable.')
       }
       const part = readInvoiceOriginalChunk(reply, {communicationId, artifactId: resolvedContentId, representation,
-        offset, mediaType, limit, knownLength: original?.bytes.byteLength})
+        offset, mediaType, limit, knownLength: original?.bytes.byteLength, chunkBytes})
       original ??= {mediaType, fileName, bytes: new Uint8Array(part.totalBytes)}
       original.bytes.set(part.bytes, offset)
     }
@@ -1385,7 +1390,8 @@ export class AntifraudGatewayClient {
   }
 
   async #prepareInvoiceCommunication(message: RegisteredCommunicationMessage,
-    resultField: RegisteredOperationResultField = 'receipt', upload?: 'section' | 'invoice') {
+    resultField: RegisteredOperationResultField = 'receipt', upload?: 'section' | 'invoice',
+    replyLimit = maximumInvoiceCommunicationEnvelopeBytes) {
     const communication = this.#invoiceCommunication
     if (!communication) throw new Error('Registered invoice Communications are unavailable.')
     this.#requireProtectedEndpoint(invoiceCommunicationPath, 'invoice verification')
@@ -1406,9 +1412,9 @@ export class AntifraudGatewayClient {
           await response.body?.cancel().catch(() => undefined)
           throw new Error('The expected invoice verification reply is unavailable.')
         }
-        const wrapper = await readProtectedDocumentJson(response, maximumInvoiceCommunicationEnvelopeBytes + 32)
+        const wrapper = await readProtectedDocumentJson(response, replyLimit + 32)
         if (Object.keys(wrapper).length !== 1) throw new Error('The expected invoice verification reply is unavailable.')
-        const reply = await communication.openVerifiedReply(requireEncryptedInvoiceCommunication(wrapper.response))
+        const reply = await communication.openVerifiedReply(requireEncryptedInvoiceCommunication(wrapper.response, replyLimit))
         return {reply, communicationId, result: correlateInvoiceCommunicationReply(reply, id, thid, communicationId, resultField)}
       },
     }

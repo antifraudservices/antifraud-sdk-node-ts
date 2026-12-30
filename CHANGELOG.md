@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Assemble larger registered offline invoice chunks with the advertised slice size and the same complete-file digest check.
+
 ## 0.13.0 - 2026-12-30
 
 - Recover a complete registered offline invoice package and verify every encrypted chunk against one prepared export.
