@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- Download an exact indexed invoice with registered custody and validate the complete file before releasing it to the portal.
-
 ## 0.12.0 - 2026-12-29
+
+- Download an exact indexed invoice with registered custody and validate the complete file before releasing it to the portal.
 
 - File manual invoice originals over registered encrypted Communications and confirm a correlated exact receipt while the portal session is current.
 
