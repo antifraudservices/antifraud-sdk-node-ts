@@ -28,6 +28,15 @@ export function invoiceIndexPageMessage(cursor?: string) {
     request: {method: 'GET', operation: 'list-indexed-invoices'}}, 'InvoiceIndex')
 }
 
+export type InvoiceLinkSelection = Readonly<{providerReference: string; documentReference: string}>
+
+export function indexedInvoiceLinkMessage(selection: InvoiceLinkSelection, artifactId?: string) {
+  return invoiceMessage('invoices', {...selection, ...(artifactId === undefined ? {} : {artifactId}),
+    request: artifactId === undefined
+      ? {method: 'GET', operation: 'preview-indexed-invoice-link'}
+      : {method: 'POST', operation: 'register-indexed-invoice-link'}}, 'InvoiceIndex')
+}
+
 export function indexedInvoiceOriginalMessage(artifactId: string, offset: number) {
   return invoiceMessage(artifactId, {offset,
     request: {method: 'GET', operation: 'read-indexed-invoice-original'}}, 'InvoiceIndex')
