@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- Preview and pin provider invoice references through registered encrypted Communications before returning an exact linked index receipt.
-
 ## 0.12.0 - 2026-12-29
+
+- Preview and pin provider invoice references through registered encrypted Communications before returning an exact linked index receipt.
 
 - Download an exact indexed invoice with registered custody and validate the complete file before releasing it to the portal.
 
