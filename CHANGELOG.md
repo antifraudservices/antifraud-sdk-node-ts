@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.14.0 - 2026-12-30
+
 - Send issued invoice originals and linked payment evidence through registered encrypted delivery and verify the separate correlated receipt.
 
 - Expose registered invoice issuance support for server-side checkout preflight.
