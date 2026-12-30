@@ -3,7 +3,7 @@ export type {InvoiceSettlement, InvoiceSettlementBalance, InvoiceSettlementSelec
 import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
 import {correlateInvoiceCommunicationReply, documentSectionReadMessage, documentSectionOriginalMessage, documentSectionLinkMessage, documentSectionUploadMessage,
-  invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage, indexedInvoiceOriginalMessage, indexedInvoiceLinkMessage, type InvoiceLinkSelection, invoiceGrantMessage, type InvoiceGrantCommand, registeredInvoiceAnnexMessage, type InvoiceAnnexSelection,
+  invoiceIssuanceMessage, invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage, indexedInvoiceOriginalMessage, indexedInvoiceLinkMessage, type InvoiceLinkSelection, invoiceGrantMessage, type InvoiceGrantCommand, registeredInvoiceAnnexMessage, type InvoiceAnnexSelection,
   registeredOfflineInvoicePackageMessage, offlineInvoicePackageMediaType, type OfflineInvoicePackageSelection,
   maximumOfflinePackageReplyEnvelopeBytes, offlineInvoicePackageChunkSize,
   type RegisteredOperationResultField, type SectionLinkCommand, type RegisteredCommunicationMessage,
@@ -1081,7 +1081,7 @@ export class AntifraudGatewayClient {
   }
 
   async #readRegisteredOriginal(
-    artifactId: string, representation: 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package', limit: number,
+    artifactId: string, representation: 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest', limit: number,
     message: (offset: number) => RegisteredCommunicationMessage,
     identify: (result: Record<string, unknown>) => (Omit<OriginalArtifact, 'bytes'> & {contentId?: string}) | undefined,
     chunkBytes = invoiceCommunicationChunkSize,
@@ -1658,6 +1658,12 @@ export class AntifraudGatewayClient {
     if (typeof invoiceReference !== 'string' || !fulfillmentRequestShape.test(invoiceReference)) {
       throw new TypeError('Invalid approved invoice reference.')
     }
+    if (this.#invoiceCommunication) {
+      const summary = parseInvoiceIssuanceRequestSummary(await this.#registeredIssuanceResult(
+        invoiceIssuanceMessage(invoiceReference, 'stage-invoice-issuance', 'POST'), 'entry'))
+      if (summary.invoiceReference !== invoiceReference) throw new Error('Invalid Gateway invoice issuance request.')
+      return summary
+    }
     const response = await this.#requestProtectedDocument(invoiceIssuancePath + '/requests', 'POST', {invoiceReference}, 'invoice issuance')
     return parseInvoiceIssuanceRequestSummary(await readProtectedDocumentJson(response, 4096))
   }
@@ -1666,8 +1672,11 @@ export class AntifraudGatewayClient {
     entries: readonly InvoiceIssuanceRequestSummary[]; nextCursor?: string
   }>> {
     if (after !== undefined && !/^[0-9a-f]{64}$/u.test(after)) throw new TypeError('Invalid invoice request cursor.')
-    const response = await this.#requestProtectedDocument(invoiceIssuancePath + '/requests', 'GET', undefined, 'invoice issuance', after)
-    const {entries, nextCursor} = await readProtectedDocumentJson(response, 32768)
+    const page = this.#invoiceCommunication ? await this.#registeredIssuanceResult(invoiceIssuanceMessage(
+      'issuance-requests', 'list-invoice-issuance', 'GET', after === undefined ? {} : {cursor: after}), 'page')
+      : await readProtectedDocumentJson(await this.#requestProtectedDocument(invoiceIssuancePath + '/requests', 'GET',
+        undefined, 'invoice issuance', after), 32768)
+    const {entries, nextCursor} = page
     if (!Array.isArray(entries) || entries.length > 25
       || (nextCursor !== undefined && (typeof nextCursor !== 'string' || !/^[0-9a-f]{64}$/u.test(nextCursor)))) {
       throw new Error('Invalid Gateway invoice issuance request page.')
@@ -1678,6 +1687,7 @@ export class AntifraudGatewayClient {
   /** The document composition supplies the shared canonical invoice manifest decoder. */
   async prepareInvoiceIssuance(requestId: string, decodeManifest: (payload: Uint8Array) => InvoiceReviewManifest): Promise<InvoiceIssuanceReview> {
     if (typeof requestId !== 'string' || !fulfillmentRequestShape.test(requestId)) throw new TypeError('Invalid invoice issuance request.')
+    if (this.#invoiceCommunication) return this.#prepareRegisteredIssuance(requestId, decodeManifest)
     const response = await this.#requestProtectedDocument(invoiceIssuancePath + '/' + requestId + '/signing-request',
       'GET', undefined, 'invoice issuance')
     const draft = await readProtectedDocumentJson(response, 45 * 1024 * 1024)
@@ -1715,13 +1725,55 @@ export class AntifraudGatewayClient {
       || typeof proof !== 'string' || proof.length > 16384 || !detachedProof.test(proof)) {
       throw new TypeError('Invalid detached invoice issuance proof.')
     }
-    const response = await this.#requestProtectedDocument(invoiceIssuancePath + '/' + requestId + '/proofs',
-      'POST', {manifestVersion, proof}, 'invoice issuance')
-    const receipt = await readProtectedDocumentJson(response, 4096)
+    const receipt = this.#invoiceCommunication ? await this.#registeredIssuanceResult(invoiceIssuanceMessage(
+      requestId, 'commit-invoice-issuance', 'POST', {manifestVersion, proof}), 'receipt')
+      : await readProtectedDocumentJson(await this.#requestProtectedDocument(invoiceIssuancePath + '/' + requestId + '/proofs',
+        'POST', {manifestVersion, proof}, 'invoice issuance'), 4096)
     if (receipt.status !== 'registered' || receipt.manifestVersion !== manifestVersion) {
       throw new Error('Invalid Gateway invoice issuance receipt.')
     }
     return {status: 'registered' as const, manifestVersion}
+  }
+
+  async #registeredIssuanceResult(message: RegisteredCommunicationMessage, field: RegisteredOperationResultField) {
+    const job = await this.#prepareInvoiceCommunication(message, field)
+    await job.submit()
+    return (await job.readReply()).result
+  }
+
+  async #prepareRegisteredIssuance(requestId: string, decodeManifest: (payload: Uint8Array) => InvoiceReviewManifest): Promise<InvoiceIssuanceReview> {
+    const {manifestVersion, keyId, manifestBytes, issuerReference, invoiceReference} = await this.#registeredIssuanceResult(
+      invoiceIssuanceMessage(requestId, 'prepare-invoice-issuance', 'GET'), 'entry')
+    if (typeof manifestVersion !== 'string' || typeof keyId !== 'string' || !agreementRef.test(keyId) || typeof manifestBytes !== 'number'
+      || !Number.isSafeInteger(manifestBytes) || manifestBytes < 1 || manifestBytes > 65536) {
+      throw new Error('Invalid Gateway invoice issuance review.')
+    }
+    assertSha3_384EvidenceContentId(manifestVersion)
+    const read = (artifactId: string, mediaType: string, limit: number, original: boolean) => this.#readRegisteredOriginal(
+      artifactId, original ? 'issuance-original' : 'issuance-manifest', limit,
+      offset => invoiceIssuanceMessage(requestId,
+        original ? 'read-invoice-issuance-original' : 'read-invoice-issuance-manifest', 'GET',
+        {...(original ? {artifactId} : {}), manifestVersion, offset}),
+      result => result.artifactId === artifactId && result.mediaType === mediaType && result.manifestVersion === manifestVersion
+        ? {mediaType, fileName: 'review'} : undefined,
+    )
+    const {bytes: payload} = await read(manifestVersion, 'application/json', manifestBytes, false)
+    const manifest = decodeManifest(payload)
+    if (payload.byteLength !== manifestBytes || manifest.issuerReference !== issuerReference
+      || manifest.invoiceReference !== invoiceReference || manifest.documents.length < 2 || manifest.documents.length > 64
+      || new Set(manifest.documents.map(document => document.contentId)).size !== manifest.documents.length) {
+      throw new Error('Invalid Gateway invoice issuance manifest.')
+    }
+    let remaining = maximumInvoiceOriginalBytes
+    const originals = []
+    for (const document of manifest.documents) {
+      assertSha3_384EvidenceContentId(document.contentId)
+      const {bytes} = await read(document.contentId, document.mediaType, remaining, true)
+      remaining -= bytes.byteLength
+      originals.push({...document, original: Buffer.from(bytes)})
+    }
+    return {requestId, manifestVersion, issuerReference: manifest.issuerReference, invoiceReference: manifest.invoiceReference,
+      keyId, payload: Buffer.from(payload), originals}
   }
 
   async prepareFulfillmentAcceptance(requestId: string): Promise<FulfillmentReview> {

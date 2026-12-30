@@ -1,4 +1,4 @@
-// Flow contract: the issuer client checks the canonical manifest and every original before handing a review to the organization wallet, then accepts a receipt only for that reviewed version.
+// Flow contract: registered issuance uses encrypted submit and result POSTs throughout; the issuer client checks the canonical manifest and every original before handing a review to the organization wallet, then accepts a receipt only for that reviewed version.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -56,4 +56,58 @@ test('approves only a complete exact review and a matching receipt', async () =>
   }
   receipt = {...receipt, manifestVersion: hash(Buffer.from('other invoice'))}
   await assert.rejects(gateway.submitInvoiceIssuanceProof(verified, proof), /receipt/u)
+})
+
+test('uses only registered submit and result POSTs to stage, review and sign', async () => {
+  const entry = {requestId: 'request:' + 'f'.repeat(64), invoiceReference: valid.invoiceReference, manifestVersion, expiresAt: Date.now() + 60_000}
+  const encrypted = 'a.b.c.d.e'
+  const operations = []
+  let message
+  const client = new AntifraudGatewayClient({
+    baseUrl: 'https://example.invalid',
+    bearerCredential: async () => 'supplier',
+    invoiceCommunication: {
+      async seal(next) {message = next; return encrypted},
+      async openVerifiedReply() {
+        const [operation] = message.attachments[0].data.json.data
+        const {operation: name} = operation.meta.request
+        operations.push(name)
+        const communicationId = message.body.data[0].id
+        const result = value => ({inReplyTo: message.id, threadId: message.thid, results: [{communicationId, ...value}]})
+        if (name === 'stage-invoice-issuance') return result({entry})
+        if (name === 'list-invoice-issuance') return result({page: {entries: [entry]}})
+        if (name === 'commit-invoice-issuance') return result({receipt: {status: 'registered', manifestVersion}})
+        if (name === 'prepare-invoice-issuance') {
+          const {originals, payload, ...review} = valid
+          return result({entry: {...review, manifestBytes: Buffer.from(payload, 'base64').length}})
+        }
+        const isManifest = name === 'read-invoice-issuance-manifest'
+        const document = isManifest ? {contentId: manifestVersion, mediaType: 'application/json', original: valid.payload}
+          : originals.find(item => item.contentId === operation.meta.artifactId)
+        const bytes = Buffer.from(document.original, 'base64')
+        return {...result({original: {artifactId: document.contentId, mediaType: document.mediaType, manifestVersion}}),
+          body: {data: [{type: 'Communication', id: communicationId, meta: {
+            artifactId: document.contentId, representation: isManifest ? 'issuance-manifest' : 'issuance-original',
+            offset: 0, totalBytes: bytes.length,
+          }, relationships: {attachments: {data: [{type: 'Attachment', id: 'readback'}]}}}]},
+          attachments: [{id: 'readback', media_type: document.mediaType, byte_count: bytes.length,
+            data: {base64: bytes.toString('base64url')}}]}
+      },
+    },
+    fetch: async (url, request) => {
+      assert.equal(request.method, 'POST')
+      const path = new URL(url).pathname
+      assert.match(path, /^\/v1\/didcomm\/communications(?:\/_result)?$/u)
+      assert.deepEqual(JSON.parse(request.body), {request: encrypted})
+      return path.endsWith('/_result') ? new Response(JSON.stringify({response: encrypted})) : new Response(null, {status: 202})
+    },
+  })
+  assert.deepEqual(await client.requestInvoiceIssuance(valid.invoiceReference), entry)
+  assert.deepEqual(await client.listInvoiceIssuanceRequests(), {entries: [entry]})
+  const review = await client.prepareInvoiceIssuance(entry.requestId, decoder)
+  assert.deepEqual(Buffer.from(review.payload), payload)
+  assert.deepEqual(review.originals.map(document => Buffer.from(document.original)), originals.map(document => Buffer.from(document.original, 'base64')))
+  assert.deepEqual(await client.submitInvoiceIssuanceProof(review, proof), {status: 'registered', manifestVersion})
+  assert.deepEqual(operations, ['stage-invoice-issuance', 'list-invoice-issuance', 'prepare-invoice-issuance',
+    'read-invoice-issuance-manifest', 'read-invoice-issuance-original', 'read-invoice-issuance-original', 'commit-invoice-issuance'])
 })
