@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- File manual invoice originals over registered encrypted Communications and confirm a correlated exact receipt while the portal session is current.
-
 ## 0.12.0 - 2026-12-29
+
+- File manual invoice originals over registered encrypted Communications and confirm a correlated exact receipt while the portal session is current.
 
 - List indexed PDF and XML invoices through registered encrypted Communications when the SDK has registered custody.
 
