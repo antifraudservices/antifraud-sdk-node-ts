@@ -627,3 +627,7 @@ durable delivery receipt. Retrying the same source and destination recovers
 that receipt without keeping an additional PDF or receipt store in the worker.
 The receipt confirms delivery. The supplier signature, fulfillment proofs and
 UBL representation follow the existing separate invoice issuance process.
+
+## Portal support transport
+
+Use `antifraud-sdk-node-ts/portal-support-browser` for the same-origin support API in a user-facing application. Use `antifraud-sdk-node-ts/portal-support-route` on the server and supply the existing portal identity verifier. The server binds writes and reads to a verified issuer and account. Configure separate backend credentials per environment. Guest submission is opt-in per environment and must be protected by the host's intake controls.
