@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.15.0 - 2026-12-31
+
 - Add shared browser and backend transport for portal support tickets, with same-origin submission and verified account binding for private history and replies.
 
 ## 0.14.0 - 2026-12-30
