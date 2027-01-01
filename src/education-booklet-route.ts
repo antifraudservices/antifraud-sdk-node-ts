@@ -1,4 +1,5 @@
 import {AntifraudGatewayClient, GatewayProtectedRequestError, educationBookletMediaType} from './antifraud-gateway-client.js'
+import {isAbsolute} from 'node:path'
 import {readProofDownloadQuery} from './proof-annex-query.js'
 import {readDocumentPortalJson} from './document-portal-json.js'
 import type {RegisteredInvoiceCommunication} from './invoice-verification-communication.js'
@@ -16,6 +17,34 @@ type EducationPortalConfiguration = Readonly<{
 
 const reference = /^z[1-9A-HJ-NP-Za-km-z]{60,79}$/u
 const cursor = /^[0-9a-f]{64}$/u
+
+export function createConfiguredEducationBookletHandler(env: NodeJS.ProcessEnv = process.env) {
+  return async (request: Request): Promise<Response> => {
+    const portalOrigin = env.ANTIFRAUD_DOCUMENT_PORTAL_ORIGIN
+    const gatewayEndpoint = env.ANTIFRAUD_DOCUMENT_GATEWAY_ORIGIN
+    const modulePath = env.ANTIFRAUD_DOCUMENT_SESSION_MODULE
+    const unavailable = () => answer({error: 'Education booklet export is unavailable on this portal.'}, 503)
+    if (!portalOrigin || !gatewayEndpoint || !modulePath || !isAbsolute(modulePath) || !modulePath.endsWith('.cjs')) return unavailable()
+    try {
+      const resolve = process.getBuiltinModule('node:module')?.createRequire(modulePath)
+      const authority = resolve?.(modulePath) as {
+        resolveDocumentSession?: EducationPortalConfiguration['resolveSession']
+        resolveInvoiceCommunication?: EducationPortalConfiguration['resolveBookletCommunication']
+      } | undefined
+      if (typeof authority?.resolveDocumentSession !== 'function') return unavailable()
+      const registered = env.ANTIFRAUD_DOCUMENT_REGISTERED_EDUCATION_BOOKLETS === 'true'
+      const resolveBookletCommunication = authority.resolveInvoiceCommunication
+      if (registered && typeof resolveBookletCommunication !== 'function') return unavailable()
+      return await createEducationBookletRoute({
+        portalOrigin, gatewayEndpoint, resolveSession: authority.resolveDocumentSession,
+        ...(registered && resolveBookletCommunication ? {resolveBookletCommunication, registeredAnnex: true, registeredPackage: true} : {}),
+        allowLoopbackTest: env.NODE_ENV !== 'production' && env.ANTIFRAUD_DOCUMENT_LOOPBACK_TEST === 'true',
+      })(request)
+    } catch {
+      return unavailable()
+    }
+  }
+}
 
 export function createEducationBookletRoute(config: EducationPortalConfiguration) {
   const portal = new URL(config.portalOrigin)
