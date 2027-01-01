@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.16.0 - 2027-01-01
+
 - Provide a shared configured education booklet handler for host-mounted sessions and registered Communication custody.
 
 - Download registered JSON education booklet packages through encrypted POST and release only the complete file after checking its exact digest and expiry.
