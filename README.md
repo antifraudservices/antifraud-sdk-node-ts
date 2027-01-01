@@ -344,7 +344,11 @@ For registered education booklet listing, supply
 custody from the authenticated holder session. The BFF submits and retrieves
 the list through encrypted POST and returns only the correlated education
 metadata. A configured resolver that cannot open custody causes the list
-to fail closed. The download path retains its protected attachment contract.
+to fail closed. Enable `registeredAnnex` when the Gateway supports
+`read-education-booklet-annex`. The BFF uses the same session resolver
+for the printable selection and publishes the PDF only after checking the
+complete file digest. The JSON booklet download retains its protected
+attachment contract.
 
 For registered settlement reads, use
 `AntifraudGatewayClient.readRegisteredInvoiceSettlement` with registered

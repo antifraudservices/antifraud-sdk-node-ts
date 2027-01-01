@@ -8,6 +8,7 @@ type EducationPortalConfiguration = Readonly<{
   gatewayEndpoint: string
   resolveSession(cookie: string): Promise<Readonly<{gatewayAccessToken: string}> | undefined>
   resolveBookletCommunication?(cookie: string): Promise<RegisteredInvoiceCommunication | undefined>
+  registeredAnnex?: true
   allowLoopbackTest?: boolean
   fetch?: typeof fetch
 }>
@@ -35,9 +36,11 @@ export function createEducationBookletRoute(config: EducationPortalConfiguration
     try {
       const session = await config.resolveSession(cookie)
       if (!session?.gatewayAccessToken) return answer({error: 'Sign in to view your education credentials.'}, 401)
-      const communication = reading ? await config.resolveBookletCommunication?.(cookie) : undefined
-      if (reading && config.resolveBookletCommunication && !communication) {
-        return answer({error: 'Education booklet listing is unavailable on this portal.'}, 503)
+      const registeredAnnex = !reading && config.registeredAnnex === true && url.searchParams.get('format') === 'proof-annex'
+      const registered = registeredAnnex || (reading && config.resolveBookletCommunication !== undefined)
+      const communication = registered ? await config.resolveBookletCommunication?.(cookie) : undefined
+      if (registered && !communication) {
+        return answer({error: 'Education booklet access is unavailable on this portal.'}, 503)
       }
       const sdk = new AntifraudGatewayClient({
         baseUrl: gateway.origin, allowLocalTestEndpoint: config.allowLoopbackTest === true,
@@ -62,7 +65,10 @@ export function createEducationBookletRoute(config: EducationPortalConfiguration
         return answer({error: 'Invalid education booklet selection.'}, 400)
       }
       const {format: printable, paper} = options
-      const {body, size} = await sdk.downloadEducationBooklet(versions, printable, paper)
+      const original = registeredAnnex ? await sdk.readRegisteredEducationBookletAnnex(versions, paper) : undefined
+      const {body, size} = original
+        ? {body: Buffer.from(original.bytes), size: original.bytes.byteLength}
+        : await sdk.downloadEducationBooklet(versions, printable, paper)
       const filename = printable ? 'education-booklet-annex.pdf' : 'education-booklet.json'
       return new Response(body, {headers: {'content-type': printable ? 'application/pdf' : educationBookletMediaType,
         'content-disposition': 'attachment; filename="' + filename + '"', 'content-length': String(size),

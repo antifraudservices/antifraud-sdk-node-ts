@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recover printable education booklet annexes through registered encrypted Communications. Verify the selected versions, paper size and complete digest before returning a PDF.
+
 - List education booklets through registered encrypted Communications when the portal supplies the holder's registered custody. Refuse missing custody and unrelated replies.
 
 ## 0.15.0 - 2026-12-31
