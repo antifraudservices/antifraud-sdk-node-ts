@@ -1,6 +1,9 @@
 // Flow contract: a same-origin holder session lists only safe education metadata. Registered listing uses a correlated sealed reply and denies withdrawn or missing custody. Downloads use only selected exact versions and bounded private attachments. The printable format accepts only a PDF and an optional supported paper size.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
+import {mkdtemp, rm, writeFile} from 'node:fs/promises'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
 import test from 'node:test'
 import {buildDidCommInlineBinaryAttachment, buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
 import * as sdk from '../dist/index.js'
@@ -10,6 +13,35 @@ const version = buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').
 const summary = {credentialVersion: version, qualificationReference: 'qualification:course', type: 'training', label: 'Animal care training'}
 const media = 'application/vnd.antifraud.education-booklet+json'
 const contents = '{"profile":"offline-education-booklet-v1"}'
+
+test('loads the mounted session authority and requires registered custody for every configured operation', async t => {
+  assert.equal(typeof sdk.createConfiguredEducationBookletHandler, 'function')
+  const directory = await mkdtemp(join(tmpdir(), 'af-education-session-'))
+  t.after(() => rm(directory, {recursive: true, force: true}))
+  const file = join(directory, 'session.cjs')
+  await writeFile(file, `
+    exports.resolveDocumentSession = async cookie => cookie === 'auth=holder' ? {gatewayAccessToken: 'scoped'} : undefined
+    exports.resolveInvoiceCommunication = async () => undefined
+  `, {mode: 0o600})
+  const env = {
+    ANTIFRAUD_DOCUMENT_PORTAL_ORIGIN: portal, ANTIFRAUD_DOCUMENT_GATEWAY_ORIGIN: gateway,
+    ANTIFRAUD_DOCUMENT_SESSION_MODULE: file, ANTIFRAUD_DOCUMENT_REGISTERED_EDUCATION_BOOKLETS: 'true',
+  }
+  const handle = sdk.createConfiguredEducationBookletHandler(env)
+  const list = cookie => handle(new Request(portal + '/api/documents/education-booklets', {
+    headers: {cookie, 'sec-fetch-site': 'same-origin'},
+  }))
+  assert.equal((await list('auth=foreign')).status, 401)
+  assert.equal((await list('auth=holder')).status, 503)
+  for (const suffix of ['', '?format=proof-annex']) {
+    const response = await handle(new Request(portal + '/api/documents/education-booklets' + suffix, {
+      method: 'POST', headers: {cookie: 'auth=holder', origin: portal, 'content-type': 'application/json'},
+      body: JSON.stringify({credentialVersions: [version]}),
+    }))
+    assert.equal(response.status, 503)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+  }
+})
 
 test('reassembles the exact registered JSON export and refuses withdrawal without a partial download', async () => {
   const bytes = Buffer.from(JSON.stringify({profile: 'offline-education-booklet-v1', sample: 'a'.repeat(263000)}))

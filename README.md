@@ -352,6 +352,14 @@ prepares the JSON package in its Vault. The SDK checks the same export
 handle, ordered credential versions, expiry and full digest across its
 bounded replies.
 
+Personal and Professional portals can mount `createConfiguredEducationBookletHandler()`
+for both GET and POST. Set `ANTIFRAUD_DOCUMENT_REGISTERED_EDUCATION_BOOKLETS=true`
+when the Gateway supports registered listing, printable annexes and JSON
+packages. The server-only session module must supply
+`resolveDocumentSession` and `resolveInvoiceCommunication`. The browser
+continues to call the same-origin document route without holding Gateway
+credentials.
+
 For registered settlement reads, use
 `AntifraudGatewayClient.readRegisteredInvoiceSettlement` with registered
 custody and the exact signed invoice version. The client sends the

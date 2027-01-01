@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Provide a shared configured education booklet handler for host-mounted sessions and registered Communication custody.
+
 - Download registered JSON education booklet packages through encrypted POST and release only the complete file after checking its exact digest and expiry.
 
 - Recover printable education booklet annexes through registered encrypted Communications. Verify the selected versions, paper size and complete digest before returning a PDF.
