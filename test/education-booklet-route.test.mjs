@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
-import {buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
+import {buildDidCommInlineBinaryAttachment, buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
 import * as sdk from '../dist/index.js'
 const portal = 'https://portal.example'
 const gateway = 'https://gateway.example'
@@ -10,6 +10,66 @@ const version = buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').
 const summary = {credentialVersion: version, qualificationReference: 'qualification:course', type: 'training', label: 'Animal care training'}
 const media = 'application/vnd.antifraud.education-booklet+json'
 const contents = '{"profile":"offline-education-booklet-v1"}'
+
+test('downloads only the complete registered annex and never falls back on denied or changed chunks', async () => {
+  const pdf = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(32768, 65)])
+  const id = buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').update(pdf).digest())
+  let message, mode = 'allowed'
+  const path = '/v1/didcomm/communications'
+  const offsets = []
+  const route = sdk.createEducationBookletRoute({portalOrigin: portal, gatewayEndpoint: gateway,
+    resolveSession: async () => ({gatewayAccessToken: 'holder-token'}),
+    registeredAnnex: true,
+    resolveBookletCommunication: async () => mode === 'missing' ? undefined : {
+      async seal(request) {message = request; return 'header.key.iv.ciphertext.tag'},
+      async openVerifiedReply() {
+        const {offset, credentialVersions, paper} = message.attachments[0].data.json.data[0].meta
+        const communicationId = message.body.data[0].id
+        const attachment = buildDidCommInlineBinaryAttachment({id: 'annex-chunk', mediaType: 'application/pdf',
+          bytes: pdf.subarray(offset, offset + 32768)})
+        return {inReplyTo: message.id, threadId: message.thid,
+          results: [{communicationId, annex: {annexContentId: id, mediaType: 'application/pdf', credentialVersions,
+            paper: offset > 0 && mode === 'substituted' ? 'a4' : paper}}],
+          body: {data: [{type: 'Communication', id: communicationId, meta: {artifactId: id, offset,
+            totalBytes: pdf.length, representation: 'education-booklet-annex'},
+          relationships: {attachments: {data: [{type: 'Attachment', id: attachment.id}]}}}]},
+          attachments: [attachment]}
+      },
+    },
+    fetch: async (input, init) => {
+      assert.equal(init.method, 'POST')
+      assert.equal(new URL(input).search, '')
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer holder-token')
+      const operation = message.attachments[0].data.json.data[0]
+      assert.equal(operation.type, 'EducationBooklet')
+      assert.equal(operation.id, 'booklets')
+      assert.deepEqual(operation.meta.request, {method: 'GET', operation: 'read-education-booklet-annex'})
+      assert.deepEqual(operation.meta.credentialVersions, [version])
+      assert.equal(operation.meta.paper, 'letter')
+      if (new URL(input).pathname === path) {
+        offsets.push(operation.meta.offset)
+        return new Response(null, {status: 202})
+      }
+      assert.equal(new URL(input).pathname, path + '/_result')
+      return operation.meta.offset > 0 && mode === 'withdrawn' ? new Response(null, {status: 404})
+        : Response.json({response: 'reply.key.iv.ciphertext.tag'})
+    },
+  })
+  const download = () => route(new Request(portal + '/api/documents/education?format=proof-annex&paper=letter',
+    {method: 'POST', headers: {cookie: 'auth=holder', origin: portal, 'content-type': 'application/json'},
+      body: JSON.stringify({credentialVersions: [version]})}))
+  const response = await download()
+  assert.equal(response.status, 200)
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), pdf)
+  assert.deepEqual(offsets, [0, 32768])
+  mode = 'substituted'
+  assert.equal((await download()).status, 502)
+  mode = 'withdrawn'
+  assert.equal((await download()).status, 404)
+  mode = 'missing'
+  assert.equal((await download()).status, 503)
+  assert.deepEqual(offsets, [0, 32768, 0, 32768, 0, 32768])
+})
 
 test('lists through registered encrypted POST with a scoped cursor and no direct fallback', async () => {
   const cursor = 'a'.repeat(64)

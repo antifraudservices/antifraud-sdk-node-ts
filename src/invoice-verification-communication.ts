@@ -110,6 +110,11 @@ export function educationBookletListMessage(cursor?: string) {
     ...(cursor === undefined ? {} : {cursor})}, 'EducationBooklet')
 }
 
+export function educationBookletAnnexMessage(credentialVersions: readonly string[], paper: InvoiceAnnexSelection['paper'], offset: number) {
+  return invoiceMessage('booklets', {request: {method: 'GET', operation: 'read-education-booklet-annex'},
+    credentialVersions, paper, offset}, 'EducationBooklet')
+}
+
 export function documentSectionOriginalMessage(section: string, entryId: string, artifactId: string, offset: number) {
   return invoiceMessage(section, {entryId, artifactId, offset,
     request: {method: 'GET', operation: 'read-document-section-original'}}, 'DocumentSection')
@@ -152,7 +157,7 @@ export type RegisteredCommunicationMessage = ReturnType<typeof invoiceVerificati
 
 function invoiceMessage(artifactId: string, meta: Readonly<{request: Readonly<{method: 'GET' | 'POST' | 'DELETE'; operation: string}>;
   manifestVersion?: string; grantId?: string; ublGrantId?: string; representation?: InvoiceCommunicationRepresentation; recipientReference?: string; expiresAt?: number;
-  offset?: number; paper?: InvoiceAnnexSelection['paper']; cursor?: string; receiptReference?: string; entryId?: string; artifactId?: string; exportHandle?: string}> & Partial<SectionLinkCommand & Pick<ConfidentialArtifactGatewayRequest, 'document' | 'fileName'>>,
+  offset?: number; paper?: InvoiceAnnexSelection['paper']; cursor?: string; receiptReference?: string; entryId?: string; artifactId?: string; exportHandle?: string; credentialVersions?: readonly string[]}> & Partial<SectionLinkCommand & Pick<ConfidentialArtifactGatewayRequest, 'document' | 'fileName'>>,
   type: 'DigitalDocument' | 'Invoice' | 'DocumentSection' | 'InvoiceIndex' | 'EducationBooklet' = 'DigitalDocument') {
   const id = randomUUID()
   const communicationId = randomUUID()
@@ -205,7 +210,7 @@ export function correlateInvoiceCommunicationReply(payload: unknown, messageId: 
 }
 
 export function readInvoiceOriginalChunk(payload: unknown, expected: Readonly<{
-  representation: InvoiceCommunicationRepresentation | 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest'; offset: number;
+  representation: InvoiceCommunicationRepresentation | 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest' | 'education-booklet-annex'; offset: number;
   communicationId: string; artifactId: string; mediaType: string; limit: number; knownLength: number | undefined; chunkBytes?: number
 }>) {
   const entries = readDidCommCommunicationBatch(payload)
