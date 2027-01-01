@@ -115,6 +115,12 @@ export function educationBookletAnnexMessage(credentialVersions: readonly string
     credentialVersions, paper, offset}, 'EducationBooklet')
 }
 
+export function educationBookletPackageMessage(credentialVersions: readonly string[], chunk?: {exportHandle: string; offset: number}) {
+  return invoiceMessage('booklets', {credentialVersions, ...(chunk ?? {}),
+    request: chunk ? {method: 'GET', operation: 'read-education-booklet-package'}
+      : {method: 'POST', operation: 'prepare-education-booklet-package'}}, 'EducationBooklet')
+}
+
 export function documentSectionOriginalMessage(section: string, entryId: string, artifactId: string, offset: number) {
   return invoiceMessage(section, {entryId, artifactId, offset,
     request: {method: 'GET', operation: 'read-document-section-original'}}, 'DocumentSection')
@@ -210,7 +216,7 @@ export function correlateInvoiceCommunicationReply(payload: unknown, messageId: 
 }
 
 export function readInvoiceOriginalChunk(payload: unknown, expected: Readonly<{
-  representation: InvoiceCommunicationRepresentation | 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest' | 'education-booklet-annex'; offset: number;
+  representation: InvoiceCommunicationRepresentation | 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest' | 'education-booklet-annex' | 'education-booklet-package'; offset: number;
   communicationId: string; artifactId: string; mediaType: string; limit: number; knownLength: number | undefined; chunkBytes?: number
 }>) {
   const entries = readDidCommCommunicationBatch(payload)

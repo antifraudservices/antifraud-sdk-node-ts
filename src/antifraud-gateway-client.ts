@@ -2,7 +2,7 @@ import {invoiceSettlementReceiptReference, parseInvoiceSettlement, parseRegister
 export type {InvoiceSettlement, InvoiceSettlementBalance, InvoiceSettlementSelection} from './invoice-settlement-response.js'
 import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
-import {educationBookletAnnexMessage, educationBookletListMessage} from './invoice-verification-communication.js'
+import {educationBookletAnnexMessage, educationBookletListMessage, educationBookletPackageMessage} from './invoice-verification-communication.js'
 import {correlateInvoiceCommunicationReply, documentSectionReadMessage, documentSectionOriginalMessage, documentSectionLinkMessage, documentSectionUploadMessage,
   invoiceIssuanceMessage, invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage, indexedInvoiceOriginalMessage, indexedInvoiceLinkMessage, type InvoiceLinkSelection, invoiceGrantMessage, type InvoiceGrantCommand, registeredInvoiceAnnexMessage, type InvoiceAnnexSelection,
   registeredOfflineInvoicePackageMessage, offlineInvoicePackageMediaType, type OfflineInvoicePackageSelection,
@@ -1087,7 +1087,7 @@ export class AntifraudGatewayClient {
   }
 
   async #readRegisteredOriginal(
-    artifactId: string | undefined, representation: 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest' | 'education-booklet-annex', limit: number,
+    artifactId: string | undefined, representation: 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest' | 'education-booklet-annex' | 'education-booklet-package', limit: number,
     message: (offset: number) => RegisteredCommunicationMessage,
     identify: (result: Record<string, unknown>) => (Omit<OriginalArtifact, 'bytes'> & {contentId?: string}) | undefined,
     chunkBytes = invoiceCommunicationChunkSize,
@@ -1095,7 +1095,7 @@ export class AntifraudGatewayClient {
     let original: OriginalArtifact | undefined
     let resolvedContentId: string | undefined
     const field = representation === 'invoice-proof-annex' || representation === 'education-booklet-annex' ? 'annex'
-      : representation === 'invoice-offline-package' ? 'archive' : 'original'
+      : representation === 'invoice-offline-package' || representation === 'education-booklet-package' ? 'archive' : 'original'
     const replyLimit = chunkBytes === offlineInvoicePackageChunkSize ? maximumOfflinePackageReplyEnvelopeBytes : undefined
     for (let offset = 0; offset < (original?.bytes.byteLength ?? 1); offset += chunkBytes) {
       const request = await this.#prepareInvoiceCommunication(message(offset), field, undefined, replyLimit)
@@ -1180,6 +1180,42 @@ export class AntifraudGatewayClient {
         assertSha3_384EvidenceContentId(result.annexContentId)
         return {contentId: result.annexContentId, mediaType: 'application/pdf', fileName: 'education-booklet-annex.pdf'}
       })
+  }
+
+  async readRegisteredEducationBookletPackage(versions: readonly string[]): Promise<OriginalArtifact> {
+    if (!Array.isArray(versions) || versions.length < 1 || versions.length > 16 || new Set(versions).size !== versions.length) {
+      throw new TypeError('Invalid education booklet selection.')
+    }
+    const selected = [...versions]
+    selected.forEach(assertSha3_384EvidenceContentId)
+    const message = educationBookletPackageMessage(selected)
+    const request = await this.#prepareInvoiceCommunication(message, 'archive')
+    await request.submit()
+    const {result: archive} = await request.readReply()
+    const {bookletVersion, contentId, expiresAt, totalBytes} = archive
+    const matches = (candidate: Record<string, unknown>) => {
+      const {credentialVersions} = candidate
+      return candidate.handle === message.id && candidate.bookletVersion === bookletVersion
+        && candidate.contentId === contentId && candidate.expiresAt === expiresAt && candidate.totalBytes === totalBytes
+        && candidate.chunkBytes === offlineInvoicePackageChunkSize && candidate.mediaType === educationBookletMediaType
+        && Array.isArray(credentialVersions) && credentialVersions.length === selected.length
+        && selected.every((version, position) => credentialVersions[position] === version)
+    }
+    if (!matches(archive) || typeof bookletVersion !== 'string' || typeof contentId !== 'string'
+      || typeof totalBytes !== 'number' || !Number.isSafeInteger(totalBytes) || totalBytes < 1 || totalBytes > maximumEducationPackageBytes
+      || typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt <= Math.floor(Date.now() / 1000)) {
+      throw new Error('The expected education booklet package is unavailable.')
+    }
+    assertSha3_384EvidenceContentId(bookletVersion)
+    assertSha3_384EvidenceContentId(contentId)
+    const original = await this.#readRegisteredOriginal(contentId, 'education-booklet-package', totalBytes,
+      offset => educationBookletPackageMessage(selected, {exportHandle: message.id, offset}),
+      result => matches(result) ? {mediaType: educationBookletMediaType, fileName: 'education-booklet.json'} : undefined,
+      offlineInvoicePackageChunkSize)
+    if (original.bytes.byteLength !== totalBytes || expiresAt <= Math.floor(Date.now() / 1000)) {
+      throw new Error('The expected education booklet package is unavailable.')
+    }
+    return original
   }
 
   async downloadAgreementOfflinePackage(manifestVersion: string, format?: 'proof-annex', paper?: ProofAnnexPaper) {

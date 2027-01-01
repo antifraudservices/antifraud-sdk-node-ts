@@ -347,8 +347,10 @@ metadata. A configured resolver that cannot open custody causes the list
 to fail closed. Enable `registeredAnnex` when the Gateway supports
 `read-education-booklet-annex`. The BFF uses the same session resolver
 for the printable selection and publishes the PDF only after checking the
-complete file digest. The JSON booklet download retains its protected
-attachment contract.
+complete file digest. Enable `registeredPackage` for a Gateway that
+prepares the JSON package in its Vault. The SDK checks the same export
+handle, ordered credential versions, expiry and full digest across its
+bounded replies.
 
 For registered settlement reads, use
 `AntifraudGatewayClient.readRegisteredInvoiceSettlement` with registered

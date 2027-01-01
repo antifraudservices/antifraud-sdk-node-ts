@@ -11,6 +11,68 @@ const summary = {credentialVersion: version, qualificationReference: 'qualificat
 const media = 'application/vnd.antifraud.education-booklet+json'
 const contents = '{"profile":"offline-education-booklet-v1"}'
 
+test('reassembles the exact registered JSON export and refuses withdrawal without a partial download', async () => {
+  const bytes = Buffer.from(JSON.stringify({profile: 'offline-education-booklet-v1', sample: 'a'.repeat(263000)}))
+  const contentId = buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').update(bytes).digest())
+  const path = '/v1/didcomm/communications'
+  const chunkBytes = 256 * 1024
+  let message, handle, withdrawn = false
+  const offsets = []
+  const route = sdk.createEducationBookletRoute({portalOrigin: portal, gatewayEndpoint: gateway,
+    resolveSession: async () => ({gatewayAccessToken: 'holder-token'}),
+    registeredPackage: true,
+    resolveBookletCommunication: async () => ({
+      async seal(request) {message = request; return 'header.key.iv.ciphertext.tag'},
+      async openVerifiedReply() {
+        const {offset} = message.attachments[0].data.json.data[0].meta
+        const communicationId = message.body.data[0].id
+        const archive = {handle, contentId, bookletVersion: version, totalBytes: bytes.length, chunkBytes,
+          mediaType: media, expiresAt: expiry, credentialVersions: [version]}
+        const result = {inReplyTo: message.id, threadId: message.thid, results: [{communicationId, archive}]}
+        if (offset === undefined) return result
+        const attachment = buildDidCommInlineBinaryAttachment({id: 'chunk', mediaType: media,
+          bytes: bytes.subarray(offset, offset + chunkBytes)})
+        return {...result, body: {data: [{type: 'Communication', id: communicationId, meta: {artifactId: contentId,
+          offset, totalBytes: bytes.length, representation: 'education-booklet-package'},
+        relationships: {attachments: {data: [{type: 'Attachment', id: attachment.id}]}}}]}, attachments: [attachment]}
+      },
+    }),
+    fetch: async (input, init) => {
+      assert.equal(init.method, 'POST')
+      const operation = message.attachments[0].data.json.data[0]
+      assert.equal(operation.type, 'EducationBooklet')
+      assert.deepEqual(operation.meta.credentialVersions, [version])
+      const {offset, request, exportHandle} = operation.meta
+      if (new URL(input).pathname === path) {
+        if (offset === undefined) {
+          assert.deepEqual(request, {method: 'POST', operation: 'prepare-education-booklet-package'})
+          handle = message.id
+        } else {
+          assert.deepEqual(request, {method: 'GET', operation: 'read-education-booklet-package'})
+          assert.equal(exportHandle, handle)
+          offsets.push(offset)
+        }
+        return new Response(null, {status: 202})
+      }
+      assert.equal(new URL(input).pathname, path + '/_result')
+      return withdrawn && offset > 0 ? new Response(null, {status: 404})
+        : Response.json({response: 'reply.key.iv.ciphertext.tag'})
+    },
+  })
+  const expiry = Math.floor(Date.now() / 1000) + 60
+  const download = () => route(new Request(portal + '/api/documents/education', {method: 'POST',
+    headers: {origin: portal, cookie: 'auth=holder', 'content-type': 'application/json'},
+    body: JSON.stringify({credentialVersions: [version]})}))
+  const result = await download()
+  assert.equal(result.status, 200)
+  assert.deepEqual(Buffer.from(await result.arrayBuffer()), bytes)
+  withdrawn = true
+  const denied = await download()
+  assert.equal(denied.status, 404)
+  assert.equal(denied.headers.has('content-disposition'), false)
+  assert.deepEqual(offsets, [0, chunkBytes, 0, chunkBytes])
+})
+
 test('downloads only the complete registered annex and never falls back on denied or changed chunks', async () => {
   const pdf = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(32768, 65)])
   const id = buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').update(pdf).digest())
