@@ -1,11 +1,13 @@
 import {AntifraudGatewayClient, GatewayProtectedRequestError, educationBookletMediaType} from './antifraud-gateway-client.js'
 import {readProofDownloadQuery} from './proof-annex-query.js'
 import {readDocumentPortalJson} from './document-portal-json.js'
+import type {RegisteredInvoiceCommunication} from './invoice-verification-communication.js'
 
 type EducationPortalConfiguration = Readonly<{
   portalOrigin: string
   gatewayEndpoint: string
   resolveSession(cookie: string): Promise<Readonly<{gatewayAccessToken: string}> | undefined>
+  resolveBookletCommunication?(cookie: string): Promise<RegisteredInvoiceCommunication | undefined>
   allowLoopbackTest?: boolean
   fetch?: typeof fetch
 }>
@@ -33,9 +35,14 @@ export function createEducationBookletRoute(config: EducationPortalConfiguration
     try {
       const session = await config.resolveSession(cookie)
       if (!session?.gatewayAccessToken) return answer({error: 'Sign in to view your education credentials.'}, 401)
+      const communication = reading ? await config.resolveBookletCommunication?.(cookie) : undefined
+      if (reading && config.resolveBookletCommunication && !communication) {
+        return answer({error: 'Education booklet listing is unavailable on this portal.'}, 503)
+      }
       const sdk = new AntifraudGatewayClient({
         baseUrl: gateway.origin, allowLocalTestEndpoint: config.allowLoopbackTest === true,
         bearerCredential: async () => session.gatewayAccessToken,
+        ...(communication ? {invoiceCommunication: communication} : {}),
         fetch: (input, init) => (config.fetch ?? fetch)(input, {...init, signal: AbortSignal.timeout(30_000)}),
       })
       if (reading) {

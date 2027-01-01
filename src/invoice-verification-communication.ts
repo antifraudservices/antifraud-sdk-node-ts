@@ -105,6 +105,11 @@ export function documentSectionReadMessage(section?: string, cursor?: string) {
   }, 'DocumentSection')
 }
 
+export function educationBookletListMessage(cursor?: string) {
+  return invoiceMessage('booklets', {request: {method: 'GET', operation: 'list-education-booklets'},
+    ...(cursor === undefined ? {} : {cursor})}, 'EducationBooklet')
+}
+
 export function documentSectionOriginalMessage(section: string, entryId: string, artifactId: string, offset: number) {
   return invoiceMessage(section, {entryId, artifactId, offset,
     request: {method: 'GET', operation: 'read-document-section-original'}}, 'DocumentSection')
@@ -148,7 +153,7 @@ export type RegisteredCommunicationMessage = ReturnType<typeof invoiceVerificati
 function invoiceMessage(artifactId: string, meta: Readonly<{request: Readonly<{method: 'GET' | 'POST' | 'DELETE'; operation: string}>;
   manifestVersion?: string; grantId?: string; ublGrantId?: string; representation?: InvoiceCommunicationRepresentation; recipientReference?: string; expiresAt?: number;
   offset?: number; paper?: InvoiceAnnexSelection['paper']; cursor?: string; receiptReference?: string; entryId?: string; artifactId?: string; exportHandle?: string}> & Partial<SectionLinkCommand & Pick<ConfidentialArtifactGatewayRequest, 'document' | 'fileName'>>,
-  type: 'DigitalDocument' | 'Invoice' | 'DocumentSection' | 'InvoiceIndex' = 'DigitalDocument') {
+  type: 'DigitalDocument' | 'Invoice' | 'DocumentSection' | 'InvoiceIndex' | 'EducationBooklet' = 'DigitalDocument') {
   const id = randomUUID()
   const communicationId = randomUUID()
   const attachmentId = randomUUID()
