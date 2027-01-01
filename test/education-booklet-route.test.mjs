@@ -1,4 +1,4 @@
-// Flow contract: a same-origin holder session lists only safe education metadata, submits only selected exact versions and downloads the bounded private Gateway attachment. Denied grants and substituted media produce no download. The printable format carries the same exact selection and an optional supported paper size and accepts only a PDF.
+// Flow contract: a same-origin holder session lists only safe education metadata. Registered listing uses a correlated sealed reply and denies withdrawn or missing custody. Downloads use only selected exact versions and bounded private attachments. The printable format accepts only a PDF and an optional supported paper size.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -10,6 +10,54 @@ const version = buildSha3_384EvidenceContentIdFromDigest(createHash('sha3-384').
 const summary = {credentialVersion: version, qualificationReference: 'qualification:course', type: 'training', label: 'Animal care training'}
 const media = 'application/vnd.antifraud.education-booklet+json'
 const contents = '{"profile":"offline-education-booklet-v1"}'
+
+test('lists through registered encrypted POST with a scoped cursor and no direct fallback', async () => {
+  const cursor = 'a'.repeat(64)
+  const path = '/v1/didcomm/communications'
+  const requests = []
+  let message
+  let available = true
+  let admitted = true
+  let correlated = true
+  const route = sdk.createEducationBookletRoute({
+    portalOrigin: portal, gatewayEndpoint: gateway,
+    resolveSession: async () => ({gatewayAccessToken: 'holder-token'}),
+    resolveBookletCommunication: async cookie => {
+      assert.equal(cookie, 'auth=holder')
+      if (available) return {
+        async seal(request) {message = request; return 'header.key.iv.ciphertext.tag'},
+        async openVerifiedReply() {
+          return {inReplyTo: message.id, threadId: correlated ? message.thid : 'another-thread',
+            results: [{communicationId: message.body.data[0].id, page: {entries: [{...summary, holderReference: 'private'}]}}]}
+        },
+      }
+    },
+    fetch: async (input, init) => {
+      const target = new URL(input)
+      assert.equal(target.origin, gateway)
+      assert.equal(target.search, '')
+      assert.equal(init.method, 'POST')
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer holder-token')
+      assert.deepEqual(JSON.parse(init.body), {request: 'header.key.iv.ciphertext.tag'})
+      requests.push(target.pathname)
+      if (target.pathname === path) return new Response(null, {status: 202})
+      assert.equal(target.pathname, path + '/_result')
+      return admitted ? Response.json({response: 'reply.key.iv.ciphertext.tag'}) : new Response(null, {status: 404})
+    },
+  })
+  const get = () => route(new Request(portal + '/api/documents/education?after=' + cursor,
+    {headers: {cookie: 'auth=holder', 'sec-fetch-site': 'same-origin'}}))
+  assert.deepEqual(await (await get()).json(), {entries: [summary]})
+  assert.deepEqual(message.attachments[0].data.json.data, [{type: 'EducationBooklet', id: 'booklets',
+    meta: {request: {method: 'GET', operation: 'list-education-booklets'}, cursor}}])
+  correlated = false
+  assert.equal((await get()).status, 502)
+  admitted = false
+  assert.equal((await get()).status, 404)
+  available = false
+  assert.equal((await get()).status, 503)
+  assert.deepEqual(requests, [path, path + '/_result', path, path + '/_result', path, path + '/_result'])
+})
 
 test('lists available versions and forwards a private attachment for an explicit selection', async () => {
   let requests = 0

@@ -2,6 +2,7 @@ import {invoiceSettlementReceiptReference, parseInvoiceSettlement, parseRegister
 export type {InvoiceSettlement, InvoiceSettlementBalance, InvoiceSettlementSelection} from './invoice-settlement-response.js'
 import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
+import {educationBookletListMessage} from './invoice-verification-communication.js'
 import {correlateInvoiceCommunicationReply, documentSectionReadMessage, documentSectionOriginalMessage, documentSectionLinkMessage, documentSectionUploadMessage,
   invoiceIssuanceMessage, invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage, indexedInvoiceOriginalMessage, indexedInvoiceLinkMessage, type InvoiceLinkSelection, invoiceGrantMessage, type InvoiceGrantCommand, registeredInvoiceAnnexMessage, type InvoiceAnnexSelection,
   registeredOfflineInvoicePackageMessage, offlineInvoicePackageMediaType, type OfflineInvoicePackageSelection,
@@ -1127,8 +1128,8 @@ export class AntifraudGatewayClient {
     nextCursor?: string
   }>> {
     if (after !== undefined && !agreementCursor.test(after)) throw new TypeError('Invalid education list cursor.')
-    const response = await this.#requestProtectedDocument(educationPath, 'GET', undefined, 'education booklet', after)
-    const {entries, nextCursor} = await readProtectedDocumentJson(response, 32768)
+    const {entries, nextCursor} = this.#invoiceCommunication ? await this.#listRegisteredEducationBooklets(after) :
+      await readProtectedDocumentJson(await this.#requestProtectedDocument(educationPath, 'GET', undefined, 'education booklet', after), 32768)
     if (!Array.isArray(entries) || entries.length > 25
       || (nextCursor !== undefined && (typeof nextCursor !== 'string' || !agreementCursor.test(nextCursor)))) {
       throw new Error('Invalid Gateway education collection.')
@@ -1145,6 +1146,12 @@ export class AntifraudGatewayClient {
       return {credentialVersion, qualificationReference, type, ...(label ? {label} : {})}
     })
     return {entries: items, ...(nextCursor ? {nextCursor} : {})}
+  }
+
+  async #listRegisteredEducationBooklets(after?: string) {
+    const ready = await this.#prepareInvoiceCommunication(educationBookletListMessage(after), 'page')
+    await ready.submit()
+    return (await ready.readReply()).result
   }
 
   async downloadEducationBooklet(versions: readonly string[], format?: 'proof-annex', paper?: ProofAnnexPaper): Promise<Readonly<{body: ReadableStream<Uint8Array>; size: number}>> {

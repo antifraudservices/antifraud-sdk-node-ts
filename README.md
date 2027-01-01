@@ -339,6 +339,13 @@ The original remains limited to 700 KiB. Enable registered section uploads
 in the Gateway and configure its enrolled writer and custody before using
 this BFF path.
 
+For registered education booklet listing, supply
+`resolveBookletCommunication` to `createEducationBookletRoute`. Resolve
+custody from the authenticated holder session. The BFF submits and retrieves
+the list through encrypted POST and returns only the correlated education
+metadata. A configured resolver that cannot open custody causes the list
+to fail closed. The download path retains its protected attachment contract.
+
 For registered settlement reads, use
 `AntifraudGatewayClient.readRegisteredInvoiceSettlement` with registered
 custody and the exact signed invoice version. The client sends the
