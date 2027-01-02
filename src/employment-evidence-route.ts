@@ -8,7 +8,7 @@ type EmploymentEvidencePortalConfiguration = Readonly<{
   portalOrigin: string
   gatewayEndpoint: string
   resolveSession(cookie: string): Promise<Readonly<{gatewayAccessToken: string}> | undefined>
-  resolveCommunication(cookie: string): Promise<RegisteredInvoiceCommunication | undefined>
+  resolveCommunication(cookie: string, gatewayAccessToken: string): Promise<RegisteredInvoiceCommunication | undefined>
   allowLoopbackTest?: boolean
   fetch?: typeof fetch
 }>
@@ -66,7 +66,7 @@ export function createEmploymentEvidenceRoute(config: EmploymentEvidencePortalCo
     try {
       const session = await config.resolveSession(cookie)
       if (!session?.gatewayAccessToken) return answer('Sign in to download your employment evidence.', 401)
-      const communication = await config.resolveCommunication(cookie)
+      const communication = await config.resolveCommunication(cookie, session.gatewayAccessToken)
       if (!communication) return unavailable()
       const sdk = new AntifraudGatewayClient({baseUrl: gateway.origin,
         allowLocalTestEndpoint: config.allowLoopbackTest === true, bearerCredential: async () => session.gatewayAccessToken,
