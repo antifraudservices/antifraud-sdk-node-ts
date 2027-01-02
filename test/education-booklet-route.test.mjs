@@ -25,8 +25,9 @@ test('loads the mounted session authority and requires registered custody for ev
   `, {mode: 0o600})
   const env = {
     ANTIFRAUD_DOCUMENT_PORTAL_ORIGIN: portal, ANTIFRAUD_DOCUMENT_GATEWAY_ORIGIN: gateway,
-    ANTIFRAUD_DOCUMENT_SESSION_MODULE: file, ANTIFRAUD_DOCUMENT_REGISTERED_EDUCATION_BOOKLETS: 'true',
+    ANTIFRAUD_DOCUMENT_SESSION_MODULE: file, ANTIFRAUD_DOCUMENT_REGISTERED_EDUCATION_BOOKLETS: 'false',
   }
+  const upstream = t.mock.method(globalThis, 'fetch', async () => new Response(null, {status: 404}))
   const handle = sdk.createConfiguredEducationBookletHandler(env)
   const list = cookie => handle(new Request(portal + '/api/documents/education-booklets', {
     headers: {cookie, 'sec-fetch-site': 'same-origin'},
@@ -41,6 +42,7 @@ test('loads the mounted session authority and requires registered custody for ev
     assert.equal(response.status, 503)
     assert.equal(response.headers.get('cache-control'), 'no-store')
   }
+  assert.equal(upstream.mock.callCount(), 0)
 })
 
 test('reassembles the exact registered JSON export and refuses withdrawal without a partial download', async () => {

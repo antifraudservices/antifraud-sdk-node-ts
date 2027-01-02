@@ -32,12 +32,11 @@ export function createConfiguredEducationBookletHandler(env: NodeJS.ProcessEnv =
         resolveInvoiceCommunication?: EducationPortalConfiguration['resolveBookletCommunication']
       } | undefined
       if (typeof authority?.resolveDocumentSession !== 'function') return unavailable()
-      const registered = env.ANTIFRAUD_DOCUMENT_REGISTERED_EDUCATION_BOOKLETS === 'true'
       const resolveBookletCommunication = authority.resolveInvoiceCommunication
-      if (registered && typeof resolveBookletCommunication !== 'function') return unavailable()
+      if (typeof resolveBookletCommunication !== 'function') return unavailable()
       return await createEducationBookletRoute({
         portalOrigin, gatewayEndpoint, resolveSession: authority.resolveDocumentSession,
-        ...(registered && resolveBookletCommunication ? {resolveBookletCommunication, registeredAnnex: true, registeredPackage: true} : {}),
+        resolveBookletCommunication, registeredAnnex: true, registeredPackage: true,
         allowLoopbackTest: env.NODE_ENV !== 'production' && env.ANTIFRAUD_DOCUMENT_LOOPBACK_TEST === 'true',
       })(request)
     } catch {

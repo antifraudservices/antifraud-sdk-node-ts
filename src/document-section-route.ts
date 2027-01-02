@@ -39,12 +39,11 @@ export async function serveConfiguredDocumentSections(request: Request): Promise
     const resolve = process.getBuiltinModule('node:module')?.createRequire(modulePath)
     const source = resolve?.(modulePath) as {resolveDocumentSession?: SectionPortalConfiguration['resolveSession'];
       resolveSectionCommunication?: SectionPortalConfiguration['resolveSectionCommunication']}
-    if (typeof source?.resolveDocumentSession !== 'function') return unavailable()
-    const registered = process.env.ANTIFRAUD_DOCUMENT_REGISTERED_SECTION_READS === 'true'
-    if (registered && typeof source.resolveSectionCommunication !== 'function') return unavailable()
+    if (typeof source?.resolveDocumentSession !== 'function'
+      || typeof source.resolveSectionCommunication !== 'function') return unavailable()
     return await createDocumentSectionRoute({
       portalOrigin, gatewayEndpoint, resolveSession: source.resolveDocumentSession,
-      ...(registered && source.resolveSectionCommunication ? {resolveSectionCommunication: source.resolveSectionCommunication} : {}),
+      resolveSectionCommunication: source.resolveSectionCommunication,
       allowLoopbackTest: process.env.NODE_ENV !== 'production' && process.env.ANTIFRAUD_DOCUMENT_LOOPBACK_TEST === 'true',
     })(request)
   } catch {
