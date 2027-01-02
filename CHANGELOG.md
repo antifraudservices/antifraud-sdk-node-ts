@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- Require registered custody in the standing invoice access BFF. List, create and withdraw rules through encrypted Gateway POST and verify the correlated receipt.
-
 ## 0.16.1 - 2027-01-02
+
+- Require registered custody in the standing invoice access BFF. List, create and withdraw rules through encrypted Gateway POST and verify the correlated receipt.
 
 - Require enrolled Communications for configured document sections and education booklets. A mounted portal without current custody fails closed.
 
