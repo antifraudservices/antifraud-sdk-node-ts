@@ -416,6 +416,16 @@ the insurer's reimbursement balance is separate. Balance-only responses
 from earlier Gateways omit the allocation. Show zero only when an explicitly
 returned amount is zero. Partial or inconsistent allocations fail closed.
 
+## Standing invoice access
+
+The shared standing invoice BFF resolves `resolveDocumentSession` and
+`resolveInvoiceCommunication(cookie, gatewayAccessToken)` from the
+configured session authority. Both must authorize the same browser session.
+The SDK sends the exact seed invoice and rule action through the enrolled
+DIDComm client. It uses encrypted POST for submission and result lookup.
+The BFF exposes only the rule, issuer, expiration and authorized recipient
+labels needed by the portal.
+
 ## Managed wallet and local user presence
 
 [Signing as a registered organization controller](docs/CONTROLLER_SIGNING_CUSTODY.md)

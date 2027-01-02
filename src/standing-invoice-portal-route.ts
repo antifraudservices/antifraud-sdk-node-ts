@@ -1,6 +1,7 @@
 import {isAbsolute} from 'node:path'
 import {AntifraudGatewayClient, GatewayProtectedRequestError} from './antifraud-gateway-client.js'
 import {readDocumentPortalJson} from './document-portal-json.js'
+import type {RegisteredInvoiceCommunication} from './invoice-verification-communication.js'
 
 type Connection = Readonly<{reference: string; label: string}>
 type StandingInvoicePortalSession = Readonly<{gatewayAccessToken: string; documentRecipients?: readonly Connection[]}>
@@ -8,6 +9,7 @@ type Configuration = Readonly<{
   portalOrigin: string
   gatewayEndpoint: string
   resolveSession(cookie: string): Promise<StandingInvoicePortalSession | undefined>
+  resolveInvoiceCommunication(cookie: string, token: string): Promise<RegisteredInvoiceCommunication | undefined>
   allowLoopbackTest?: boolean
   fetch?: typeof fetch
 }>
@@ -26,10 +28,13 @@ export async function serveConfiguredStandingInvoicePortal(request: Request): Pr
   if (!portalOrigin || !gatewayEndpoint || !modulePath || !isAbsolute(modulePath) || !modulePath.endsWith('.cjs')) return unavailable(503)
   try {
     const resolve = process.getBuiltinModule('node:module')?.createRequire(modulePath)
-    const source = resolve?.(modulePath) as {resolveDocumentSession?: Configuration['resolveSession']}
-    if (typeof source?.resolveDocumentSession !== 'function') return unavailable(503)
+    const source = resolve?.(modulePath) as {resolveDocumentSession?: Configuration['resolveSession']
+      resolveInvoiceCommunication?: Configuration['resolveInvoiceCommunication']}
+    if (typeof source?.resolveDocumentSession !== 'function'
+      || typeof source.resolveInvoiceCommunication !== 'function') return unavailable(503)
     return await createStandingInvoicePortalRoute({
       portalOrigin, gatewayEndpoint, resolveSession: source.resolveDocumentSession,
+      resolveInvoiceCommunication: source.resolveInvoiceCommunication,
       allowLoopbackTest: process.env.NODE_ENV !== 'production' && process.env.ANTIFRAUD_DOCUMENT_LOOPBACK_TEST === 'true',
     })(request)
   } catch {
@@ -55,7 +60,10 @@ export function createStandingInvoicePortalRoute(config: Configuration) {
     try {
       const session = await config.resolveSession(cookie)
       if (!session?.gatewayAccessToken) return unavailable(401)
+      const invoiceCommunication = await config.resolveInvoiceCommunication(cookie, session.gatewayAccessToken)
+      if (!invoiceCommunication) return unavailable(503)
       const sdk = new AntifraudGatewayClient({
+        invoiceCommunication,
         baseUrl: gateway.origin, allowLocalTestEndpoint: config.allowLoopbackTest === true,
         bearerCredential: async () => session.gatewayAccessToken,
         fetch: (input, init) => (config.fetch ?? fetch)(input, {...init, cache: 'no-store', signal: AbortSignal.timeout(12_000)}),

@@ -419,11 +419,6 @@ function parseDocumentDisclosure(input: unknown): DocumentDisclosure {
   return Object.freeze({id, artifactId, sourceOrganizationReference, expiresAt})
 }
 
-function standingInvoiceDisclosurePath(artifactId: string): string {
-  assertSha3_384EvidenceContentId(artifactId)
-  return `/v1/document-index/invoices/${artifactId}/standing-disclosures`
-}
-
 function isDisclosureReference(value: unknown): value is string {
   return typeof value === 'string' && /^[^\s\p{Cc}]{1,256}$/u.test(value)
 }
@@ -714,16 +709,15 @@ export class AntifraudGatewayClient {
   async createStandingInvoiceDisclosure(command: CreateDocumentDisclosure): Promise<StandingInvoiceDisclosure> {
     validateDocumentDisclosureCommand(command)
     const {artifactId, recipientReference, expiresAt} = command
-    const response = await this.#requestProtectedDocument(standingInvoiceDisclosurePath(artifactId), 'POST', {recipientReference, expiresAt})
-    const rule = parseStandingInvoiceDisclosure(await response.json(), artifactId)
+    const entry = await this.#standingInvoiceGrantResult({action: 'share', artifactId, recipientReference, expiresAt}, 'entry')
+    const rule = parseStandingInvoiceDisclosure(entry, artifactId)
     if (rule.expiresAt !== expiresAt) throw new Error('The Gateway standing disclosure does not match the requested expiry.')
     return rule
   }
 
   async listStandingInvoiceDisclosures(artifactId: string): Promise<readonly ManagedStandingInvoiceDisclosure[]> {
-    const response = await this.#requestProtectedDocument(standingInvoiceDisclosurePath(artifactId), 'GET')
-    const payload: unknown = await response.json()
-    if (!payload || typeof payload !== 'object' || !('entries' in payload) || !Array.isArray(payload.entries)) {
+    const payload = await this.#standingInvoiceGrantResult({action: 'list', artifactId}, 'page')
+    if (!Array.isArray(payload.entries) || payload.entries.length > 25) {
       throw new Error('Invalid Gateway standing disclosure list.')
     }
     return payload.entries.map((input: unknown) => {
@@ -736,8 +730,17 @@ export class AntifraudGatewayClient {
 
   async revokeStandingInvoiceDisclosure(artifactId: string, id: string): Promise<void> {
     requireDisclosureIdentifier(id)
-    const response = await this.#requestProtectedDocument(`${standingInvoiceDisclosurePath(artifactId)}/${id}`, 'DELETE')
-    if (response.status !== 204) throw new Error('The Gateway did not confirm standing disclosure withdrawal.')
+    const result = await this.#standingInvoiceGrantResult({action: 'revoke', artifactId, disclosureId: id}, 'revocation')
+    if (result.artifactId !== artifactId || result.grantId !== id || result.revoked !== true) {
+      throw new Error('The Gateway did not confirm standing disclosure withdrawal.')
+    }
+  }
+
+  async #standingInvoiceGrantResult(command: InvoiceGrantCommand, field: 'page' | 'entry' | 'revocation') {
+    assertSha3_384EvidenceContentId(command.artifactId)
+    const ready = await this.#prepareInvoiceCommunication(invoiceGrantMessage(command, 'standing'), field)
+    await ready.submit()
+    return (await ready.readReply()).result
   }
 
   async listDocumentDisclosures(): Promise<readonly DocumentDisclosure[]> {

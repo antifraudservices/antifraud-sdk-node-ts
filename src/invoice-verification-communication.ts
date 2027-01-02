@@ -57,17 +57,17 @@ export type InvoiceGrantCommand = Readonly<{artifactId: string}> & (
   | Readonly<{action: 'revoke'; disclosureId: string}>
 )
 
-export function invoiceGrantMessage(command: InvoiceGrantCommand) {
+export function invoiceGrantMessage(command: InvoiceGrantCommand, scope: 'indexed' | 'standing' = 'indexed') {
   const {artifactId} = command
   switch (command.action) {
     case 'list':
-      return invoiceMessage(artifactId, {request: {method: 'GET', operation: 'list-indexed-invoice-grants'},
+      return invoiceMessage(artifactId, {request: {method: 'GET', operation: `list-${scope}-invoice-grants`},
         ...(command.cursor === undefined ? {} : {cursor: command.cursor})}, 'InvoiceIndex')
     case 'share':
-      return invoiceMessage(artifactId, {request: {method: 'POST', operation: 'create-indexed-invoice-grant'},
+      return invoiceMessage(artifactId, {request: {method: 'POST', operation: `create-${scope}-invoice-grant`},
         recipientReference: command.recipientReference, expiresAt: command.expiresAt}, 'InvoiceIndex')
     case 'revoke':
-      return invoiceMessage(artifactId, {request: {method: 'DELETE', operation: 'revoke-indexed-invoice-grant'},
+      return invoiceMessage(artifactId, {request: {method: 'DELETE', operation: `revoke-${scope}-invoice-grant`},
         grantId: command.disclosureId}, 'InvoiceIndex')
   }
 }
