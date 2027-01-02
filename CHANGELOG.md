@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Download verified agreement packages and printable annexes through encrypted Communications and release only the complete digest-checked export.
+
 - Carry authorized agreement invitation listing and publication through the registered encrypted portal transport.
 
 - Use registered Communication custody for agreement review, exact original retrieval and approval when the trusted portal session supplies it.

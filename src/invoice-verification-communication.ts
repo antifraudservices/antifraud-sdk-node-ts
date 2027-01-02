@@ -220,7 +220,7 @@ export function correlateInvoiceCommunicationReply(payload: unknown, messageId: 
 }
 
 export function readInvoiceOriginalChunk(payload: unknown, expected: Readonly<{
-  representation: InvoiceCommunicationRepresentation | 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest' | 'education-booklet-annex' | 'education-booklet-package' | 'agreement-original'; offset: number;
+  representation: InvoiceCommunicationRepresentation | 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest' | 'education-booklet-annex' | 'education-booklet-package' | 'agreement-original' | 'agreement-offline'; offset: number;
   communicationId: string; artifactId: string; mediaType: string; limit: number; knownLength: number | undefined; chunkBytes?: number
 }>) {
   const entries = readDidCommCommunicationBatch(payload)

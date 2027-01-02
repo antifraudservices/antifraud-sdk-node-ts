@@ -1090,7 +1090,7 @@ export class AntifraudGatewayClient {
   }
 
   async #readRegisteredOriginal(
-    artifactId: string | undefined, representation: 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest' | 'education-booklet-annex' | 'education-booklet-package' | 'agreement-original', limit: number,
+    artifactId: string | undefined, representation: 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest' | 'education-booklet-annex' | 'education-booklet-package' | 'agreement-original' | 'agreement-offline', limit: number,
     message: (offset: number) => RegisteredCommunicationMessage,
     identify: (result: Record<string, unknown>) => (Omit<OriginalArtifact, 'bytes'> & {contentId?: string}) | undefined,
     chunkBytes = invoiceCommunicationChunkSize,
@@ -1098,7 +1098,7 @@ export class AntifraudGatewayClient {
     let original: OriginalArtifact | undefined
     let resolvedContentId: string | undefined
     const field = representation === 'invoice-proof-annex' || representation === 'education-booklet-annex' ? 'annex'
-      : representation === 'invoice-offline-package' || representation === 'education-booklet-package' ? 'archive' : 'original'
+      : representation === 'invoice-offline-package' || representation === 'education-booklet-package' || representation === 'agreement-offline' ? 'archive' : 'original'
     const replyLimit = chunkBytes === offlineInvoicePackageChunkSize ? maximumOfflinePackageReplyEnvelopeBytes : undefined
     for (let offset = 0; offset < (original?.bytes.byteLength ?? 1); offset += chunkBytes) {
       const request = await this.#prepareInvoiceCommunication(message(offset), field, undefined, replyLimit)
@@ -1224,10 +1224,40 @@ export class AntifraudGatewayClient {
   async downloadAgreementOfflinePackage(manifestVersion: string, format?: 'proof-annex', paper?: ProofAnnexPaper) {
     assertSha3_384EvidenceContentId(manifestVersion)
     const query = proofAnnexQuery(format, paper)
+    if (this.#registeredAgreementSigning) return this.#downloadRegisteredAgreement(manifestVersion, format, paper)
     const response = await this.#requestProtectedDocument(
       `${agreementPath}/${manifestVersion}/offline-package`, 'GET', undefined, 'agreement approval', query,
     )
     return readProtectedAttachment(response, format ? 'application/pdf' : agreementOfflineMediaType, 12 * 1024 * 1024, 'agreement')
+  }
+
+  async #downloadRegisteredAgreement(manifestVersion: string, format?: 'proof-annex', paper?: ProofAnnexPaper) {
+    const selection = {format: format ?? 'package', ...(format ? {paper: paper ?? 'a4'} : {})}
+    const mediaType = format ? 'application/pdf' : agreementOfflineMediaType
+    const prepare = agreementSigningMessage(manifestVersion, 'prepare-agreement-offline', 'POST', selection)
+    const archive = await this.#registeredOperationResult(prepare, 'archive')
+    const {contentId, totalBytes, expiresAt} = archive
+    const matches = (candidate: Record<string, unknown>) =>
+      candidate.handle === prepare.id && candidate.manifestVersion === manifestVersion && candidate.format === selection.format
+      && candidate.paper === selection.paper && candidate.mediaType === mediaType
+      && candidate.totalBytes === totalBytes && candidate.expiresAt === expiresAt && candidate.contentId === contentId
+      && candidate.chunkBytes === offlineInvoicePackageChunkSize
+    if (!matches(archive) || typeof contentId !== 'string' || typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt)
+      || expiresAt <= Math.floor(Date.now() / 1000) || typeof totalBytes !== 'number' || !Number.isSafeInteger(totalBytes)
+      || totalBytes < 1 || totalBytes > 12 * 1024 * 1024) throw new Error('The expected agreement export is unavailable.')
+    assertSha3_384EvidenceContentId(contentId)
+    const {bytes} = await this.#readRegisteredOriginal(contentId, 'agreement-offline', totalBytes,
+      offset => agreementSigningMessage(manifestVersion, 'read-agreement-offline', 'GET',
+        {...selection, exportHandle: prepare.id, offset}),
+      result => matches(result) ? {mediaType, fileName: format ? 'agreement-signature-annex.pdf' : 'agreement-offline.json'} : undefined,
+      offlineInvoicePackageChunkSize)
+    if (bytes.byteLength !== totalBytes || expiresAt <= Math.floor(Date.now() / 1000)) {
+      throw new Error('The expected agreement export is unavailable.')
+    }
+    return {size: bytes.byteLength, body: new ReadableStream<Uint8Array>({start(controller) {
+      controller.enqueue(bytes)
+      controller.close()
+    }})}
   }
 
   async publishAgreementInvitations(manifestVersion: string): Promise<Readonly<{manifestVersion: string; status: 'published'}>> {
