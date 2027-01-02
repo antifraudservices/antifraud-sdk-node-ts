@@ -1232,10 +1232,10 @@ export class AntifraudGatewayClient {
 
   async publishAgreementInvitations(manifestVersion: string): Promise<Readonly<{manifestVersion: string; status: 'published'}>> {
     assertSha3_384EvidenceContentId(manifestVersion)
-    const response = await this.#requestProtectedDocument(
-      `${agreementPath}/invitations`, 'POST', {manifestVersion}, 'agreement approval',
-    )
-    const receipt = await readProtectedDocumentJson(response, 2048)
+    const receipt = this.#registeredAgreementSigning
+      ? await this.#registeredOperationResult(agreementSigningMessage(manifestVersion, 'publish-agreement-invitations', 'POST'), 'receipt')
+      : await readProtectedDocumentJson(await this.#requestProtectedDocument(
+        `${agreementPath}/invitations`, 'POST', {manifestVersion}, 'agreement approval'), 2048)
     if (receipt.manifestVersion !== manifestVersion || receipt.status !== 'published') {
       throw new Error('Invalid Gateway agreement publication receipt.')
     }
@@ -1248,9 +1248,11 @@ export class AntifraudGatewayClient {
     canPublishInvitations?: true
   }>> {
     if (after !== undefined && !agreementCursor.test(after)) throw new TypeError('Invalid agreement invitation cursor.')
-    const path = `${agreementPath}/invitations`
-    const response = await this.#requestProtectedDocument(path, 'GET', undefined, 'agreement approval', after)
-    const page = await readProtectedDocumentJson(response, 32768)
+    const page = this.#registeredAgreementSigning
+      ? await this.#registeredOperationResult(agreementSigningMessage('invitations', 'list-agreement-invitations', 'GET',
+        after === undefined ? {} : {cursor: after}), 'page')
+      : await readProtectedDocumentJson(await this.#requestProtectedDocument(
+        `${agreementPath}/invitations`, 'GET', undefined, 'agreement approval', after), 32768)
     const {entries, nextCursor, canPublishInvitations} = page
     if (!Array.isArray(entries) || entries.length > 25
       || (nextCursor !== undefined && (typeof nextCursor !== 'string' || !agreementCursor.test(nextCursor)))
