@@ -387,16 +387,16 @@ without the provider receipt details. Reusing a provider receipt across fresh
 jobs relies on the Gateway's idempotent exact receipt check and durable
 readback.
 
-A deployment-owned authority can supply
+A deployment-owned authority must supply
 `resolveSettlementCommunication(cookie, selection)` to
 `openConfiguredVersionedInvoiceBalanceRoute`. The selection comes from the
 separately authorized `resolveSettlementSelection`. Configure both using
 the current settlement assignment and its registered Gateway custody.
-The same-origin browser route still serves GET. From the BFF to the Gateway,
-the registered profile uses only encrypted POST. A configured authority that
-declines custody returns an unavailable balance without attempting the
-compatibility GET. Enable the Gateway's registered settlement profile only
-after every required BFF reader uses this transport.
+The same-origin browser route serves GET. From the BFF to the Gateway,
+the configured route uses encrypted POST. Opening the route requires the
+registered custody resolver. If the resolver declines custody for the selected
+invoice version, the BFF returns an unavailable balance before contacting the
+Gateway.
 
 When the Gateway supplies an adjudicated allocation, both reads and receipt
 recording return the total, owner and insurer responsibilities, and each

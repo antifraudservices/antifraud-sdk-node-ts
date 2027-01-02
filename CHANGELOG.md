@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Require registered settlement custody in configured invoice balance BFFs so Gateway reads use encrypted POST.
+
 ## 0.16.0 - 2027-01-02
 
 - Require the shared registered custody resolver in configured fulfillment portals. The BFF refuses unregistered sessions before making a Gateway call.
