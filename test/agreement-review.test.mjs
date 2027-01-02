@@ -1,5 +1,6 @@
 // Flow contract: fetch an agreement's reviewed bytes through the scoped BFF, verify the original, and require the same signing payload at approval. Only the trusted current wallet connection is invoked. Reject cross-origin requests, changed payloads, wrong originals, extra authority fields and invalid Gateway receipts. Preserve printable and package availability for completed inbox entries with current export permission. A filing owner can submit only an approved agreement version for invitation publication. Download a completed agreement only through the authenticated same-origin route and forward the bounded private package or printable annex in its declared format and supported paper size.
 // When the session provides registered agreement custody, review, original retrieval and approval use only encrypted POST to the Gateway.
+// The same registered BFF session lists addressed invitations and submits a publication request without a direct Gateway URL.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -36,11 +37,18 @@ test('the agreement BFF uses registered custody for review and proof submission'
           const [entry] = readDidCommCommunicationBatch(current)
           const [job] = entry.operations
           assert.equal(job.type, 'Agreement')
-          assert.equal(job.id, version)
           const communicationId = entry.communication.id
           const reply = {inReplyTo: current.id, threadId: current.thid}
           const {operation} = job.meta.request
           jobs.push(operation)
+          if (operation === 'list-agreement-invitations') {
+            assert.equal(job.id, 'invitations')
+            return {...reply, results: [{communicationId, page: {entries: [], canPublishInvitations: true}}]}
+          }
+          assert.equal(job.id, version)
+          if (operation === 'publish-agreement-invitations') {
+            return {...reply, results: [{communicationId, receipt: {manifestVersion: version, status: 'published'}}]}
+          }
           if (operation === 'prepare-agreement-signature') {
             const {original: _original, ...review} = draft
             return {...reply, results: [{communicationId, review: {...review, totalBytes: original.length}}]}
@@ -76,6 +84,13 @@ test('the agreement BFF uses registered custody for review and proof submission'
   })
   const url = portal + '/api/documents/agreements'
   const headers = {cookie: 'session=owner', 'sec-fetch-site': 'same-origin'}
+  const inbox = await route(new Request(url + '?inbox=1', {headers}))
+  assert.equal(inbox.status, 200)
+  assert.deepEqual(await inbox.json(), {entries: [], canPublishInvitations: true})
+  const publication = await route(new Request(url + '?action=publish-invitations', {method: 'POST',
+    headers: {...headers, origin: portal, 'content-type': 'application/json'}, body: JSON.stringify({manifestVersion: version})}))
+  assert.equal(publication.status, 200)
+  assert.deepEqual(await publication.json(), {manifestVersion: version, status: 'published'})
   const review = await route(new Request(url + '?version=' + version, {headers}))
   assert.equal(review.status, 200)
   const {reviewBinding} = await review.json()

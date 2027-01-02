@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Carry authorized agreement invitation listing and publication through the registered encrypted portal transport.
+
 - Use registered Communication custody for agreement review, exact original retrieval and approval when the trusted portal session supplies it.
 
 ## 0.16.0 - 2027-01-01
