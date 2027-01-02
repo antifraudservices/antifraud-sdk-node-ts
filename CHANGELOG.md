@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.16.1 - 2027-01-02
+
 - Require registered holder custody for clinic invoice discovery. List and check exact invoice versions through encrypted Gateway POSTs and omit candidates with unavailable proof.
 
 - Require registered settlement custody in configured invoice balance BFFs so Gateway reads use encrypted POST.
