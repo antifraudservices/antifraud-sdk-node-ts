@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- Bind employment evidence requests to the device custody resolved for the same portal session and Gateway credential.
-
 ## 0.17.0 - 2027-01-02
+
+- Bind employment evidence requests to the device custody resolved for the same portal session and Gateway credential.
 
 - Read an issued employment evidence package over registered encrypted Gateway
   POSTs. The Personal BFF returns the complete verified archive for the
