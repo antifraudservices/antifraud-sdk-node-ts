@@ -33,6 +33,10 @@ export function agreementSigningMessage(version: string, operation: string, meth
   return invoiceMessage(version, {...fields, request: {method, operation}}, 'Agreement')
 }
 
+export function fulfillmentMessage(id: string, operation: string, method: 'GET' | 'POST', fields = {}) {
+  return invoiceMessage(id, {...fields, request: {method, operation}}, 'Fulfillment')
+}
+
 export function invoiceIndexPageMessage(cursor?: string) {
   return invoiceMessage('invoices', {...(cursor !== undefined ? {cursor} : {}),
     request: {method: 'GET', operation: 'list-indexed-invoices'}}, 'InvoiceIndex')
@@ -168,7 +172,7 @@ export type RegisteredCommunicationMessage = ReturnType<typeof invoiceVerificati
 function invoiceMessage(artifactId: string, meta: Readonly<{request: Readonly<{method: 'GET' | 'POST' | 'DELETE'; operation: string}>;
   manifestVersion?: string; grantId?: string; ublGrantId?: string; representation?: InvoiceCommunicationRepresentation; recipientReference?: string; expiresAt?: number;
   offset?: number; paper?: InvoiceAnnexSelection['paper']; cursor?: string; receiptReference?: string; entryId?: string; artifactId?: string; exportHandle?: string; credentialVersions?: readonly string[]}> & Partial<SectionLinkCommand & Pick<ConfidentialArtifactGatewayRequest, 'document' | 'fileName'>>,
-  type: 'Agreement' | 'DigitalDocument' | 'Invoice' | 'DocumentSection' | 'InvoiceIndex' | 'EducationBooklet' = 'DigitalDocument') {
+  type: 'Agreement' | 'DigitalDocument' | 'Invoice' | 'DocumentSection' | 'InvoiceIndex' | 'EducationBooklet' | 'Fulfillment' = 'DigitalDocument') {
   const id = randomUUID()
   const communicationId = randomUUID()
   const attachmentId = randomUUID()
@@ -220,7 +224,7 @@ export function correlateInvoiceCommunicationReply(payload: unknown, messageId: 
 }
 
 export function readInvoiceOriginalChunk(payload: unknown, expected: Readonly<{
-  representation: InvoiceCommunicationRepresentation | 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest' | 'education-booklet-annex' | 'education-booklet-package' | 'agreement-original' | 'agreement-offline'; offset: number;
+  representation: InvoiceCommunicationRepresentation | 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest' | 'education-booklet-annex' | 'education-booklet-package' | 'agreement-original' | 'agreement-offline' | 'fulfillment-original'; offset: number;
   communicationId: string; artifactId: string; mediaType: string; limit: number; knownLength: number | undefined; chunkBytes?: number
 }>) {
   const entries = readDidCommCommunicationBatch(payload)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Route fulfillment requests, exact original retrieval and receiver acceptance through registered encrypted Communications.
+
 - Download verified agreement packages and printable annexes through encrypted Communications and release only the complete digest-checked export.
 
 - Carry authorized agreement invitation listing and publication through the registered encrypted portal transport.

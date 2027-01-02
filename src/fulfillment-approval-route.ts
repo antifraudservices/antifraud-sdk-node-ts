@@ -1,12 +1,13 @@
 import {createHash} from 'node:crypto'
 import {isAbsolute} from 'node:path'
 import {
-  AntifraudGatewayClient, fulfillmentRequestShape, GatewayProtectedRequestError, type FulfillmentReview,
+  AntifraudGatewayClient, fulfillmentRequestShape, GatewayProtectedRequestError, type FulfillmentReview, type RegisteredInvoiceCommunication,
 } from './antifraud-gateway-client.js'
 import {readDocumentPortalJson} from './document-portal-json.js'
 
 export type FulfillmentPortalSession = Readonly<{
   gatewayAccessToken: string
+  fulfillmentCommunication?: RegisteredInvoiceCommunication
   signReviewedFulfillment?: (intent: Omit<FulfillmentReview, 'original'>) => Promise<string>
 }>
 type Configuration = Readonly<{
@@ -55,6 +56,7 @@ export function createFulfillmentApprovalRoute(config: Configuration) {
       if (!session?.gatewayAccessToken) return answer({error: 'Sign in to review the receipt.'}, 401)
       const sdk = new AntifraudGatewayClient({baseUrl: gateway.origin, allowLocalTestEndpoint: config.allowLoopbackTest === true,
         bearerCredential: async () => session.gatewayAccessToken,
+        ...(session.fulfillmentCommunication && {invoiceCommunication: session.fulfillmentCommunication, registeredFulfillment: true}),
         fetch: (input, init) => (config.fetch ?? fetch)(input, {...init, signal: AbortSignal.timeout(20_000)})})
       if (reading) {
         if (query.has('inbox')) {

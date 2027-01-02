@@ -4,7 +4,7 @@ import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
 import {educationBookletAnnexMessage, educationBookletListMessage, educationBookletPackageMessage} from './invoice-verification-communication.js'
 import {correlateInvoiceCommunicationReply, documentSectionReadMessage, documentSectionOriginalMessage, documentSectionLinkMessage, documentSectionUploadMessage,
-  agreementSigningMessage, invoiceIssuanceMessage, invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage, indexedInvoiceOriginalMessage, indexedInvoiceLinkMessage, type InvoiceLinkSelection, invoiceGrantMessage, type InvoiceGrantCommand, registeredInvoiceAnnexMessage, type InvoiceAnnexSelection,
+  agreementSigningMessage, fulfillmentMessage, invoiceIssuanceMessage, invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage, indexedInvoiceOriginalMessage, indexedInvoiceLinkMessage, type InvoiceLinkSelection, invoiceGrantMessage, type InvoiceGrantCommand, registeredInvoiceAnnexMessage, type InvoiceAnnexSelection,
   registeredOfflineInvoicePackageMessage, offlineInvoicePackageMediaType, type OfflineInvoicePackageSelection,
   maximumOfflinePackageReplyEnvelopeBytes, offlineInvoicePackageChunkSize,
   type RegisteredOperationResultField, type SectionLinkCommand, type RegisteredCommunicationMessage,
@@ -44,6 +44,7 @@ export type GatewayClientOptions = Readonly<{
   invoiceCommunication?: RegisteredInvoiceCommunication
   registeredSectionReads?: true
   registeredAgreementSigning?: true
+  registeredFulfillment?: true
   /** Protected HTTP is permitted only for explicit loopback tests under NODE_ENV=test. */
   allowLocalTestEndpoint?: boolean
 }>
@@ -581,6 +582,7 @@ export class AntifraudGatewayClient {
   readonly #invoiceCommunication: GatewayClientOptions['invoiceCommunication']
   readonly #registeredSectionReads: boolean
   readonly #registeredAgreementSigning: boolean
+  readonly #registeredFulfillment: boolean
 
   constructor(options: GatewayClientOptions) {
     this.#baseUrl = options.baseUrl.replace(/\/$/u, '')
@@ -590,6 +592,7 @@ export class AntifraudGatewayClient {
     this.#invoiceCommunication = options.invoiceCommunication
     this.#registeredSectionReads = options.registeredSectionReads === true
     this.#registeredAgreementSigning = options.registeredAgreementSigning === true
+    this.#registeredFulfillment = options.registeredFulfillment === true
   }
 
   async verifyCredentialPresentation(input: CredentialPresentationSubmission): Promise<CredentialPresentationVerificationResult> {
@@ -1090,7 +1093,7 @@ export class AntifraudGatewayClient {
   }
 
   async #readRegisteredOriginal(
-    artifactId: string | undefined, representation: 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest' | 'education-booklet-annex' | 'education-booklet-package' | 'agreement-original' | 'agreement-offline', limit: number,
+    artifactId: string | undefined, representation: 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest' | 'education-booklet-annex' | 'education-booklet-package' | 'agreement-original' | 'agreement-offline' | 'fulfillment-original', limit: number,
     message: (offset: number) => RegisteredCommunicationMessage,
     identify: (result: Record<string, unknown>) => (Omit<OriginalArtifact, 'bytes'> & {contentId?: string}) | undefined,
     chunkBytes = invoiceCommunicationChunkSize,
@@ -1347,16 +1350,22 @@ export class AntifraudGatewayClient {
     if (typeof orderReference !== 'string' || !fulfillmentRequestShape.test(orderReference)) {
       throw new TypeError('Invalid fulfillment order reference.')
     }
-    const response = await this.#requestProtectedDocument(fulfillmentPath + '/requests', 'POST', {orderReference}, 'fulfillment acceptance')
-    return parseFulfillmentRequestSummary(await readProtectedDocumentJson(response, 4096))
+    const issued = this.#registeredFulfillment
+      ? await this.#registeredOperationResult(fulfillmentMessage(orderReference, 'issue-fulfillment-request', 'POST'), 'entry')
+      : await readProtectedDocumentJson(await this.#requestProtectedDocument(
+        fulfillmentPath + '/requests', 'POST', {orderReference}, 'fulfillment acceptance'), 4096)
+    return parseFulfillmentRequestSummary(issued)
   }
 
   async listFulfillmentRequests(after?: string): Promise<Readonly<{
     entries: readonly FulfillmentRequestSummary[]; nextCursor?: string
   }>> {
     if (after !== undefined && !/^[0-9a-f]{64}$/u.test(after)) throw new TypeError('Invalid fulfillment request cursor.')
-    const response = await this.#requestProtectedDocument(fulfillmentPath + '/requests', 'GET', undefined, 'fulfillment acceptance', after)
-    const {entries, nextCursor} = await readProtectedDocumentJson(response, 32768)
+    const {entries, nextCursor} = this.#registeredFulfillment
+      ? await this.#registeredOperationResult(fulfillmentMessage('requests', 'list-fulfillment-requests', 'GET',
+        after === undefined ? {} : {cursor: after}), 'page')
+      : await readProtectedDocumentJson(await this.#requestProtectedDocument(
+        fulfillmentPath + '/requests', 'GET', undefined, 'fulfillment acceptance', after), 32768)
     if (!Array.isArray(entries) || entries.length > 25
       || (nextCursor !== undefined && (typeof nextCursor !== 'string' || !/^[0-9a-f]{64}$/u.test(nextCursor)))) {
       throw new Error('Invalid Gateway fulfillment request page.')
@@ -1894,9 +1903,10 @@ export class AntifraudGatewayClient {
 
   async prepareFulfillmentAcceptance(requestId: string): Promise<FulfillmentReview> {
     if (!fulfillmentRequestShape.test(requestId)) throw new TypeError('Invalid fulfillment request.')
-    const response = await this.#requestProtectedDocument(`${fulfillmentPath}/${requestId}/signing-request`,
-      'GET', undefined, 'fulfillment acceptance')
-    const draft = await readProtectedDocumentJson(response, 12 * 1024 * 1024)
+    const draft = this.#registeredFulfillment
+      ? await this.#registeredOperationResult(fulfillmentMessage(requestId, 'prepare-fulfillment-acceptance', 'GET'), 'review')
+      : await readProtectedDocumentJson(await this.#requestProtectedDocument(
+        `${fulfillmentPath}/${requestId}/signing-request`, 'GET', undefined, 'fulfillment acceptance'), 12 * 1024 * 1024)
     const {contentId, documentReference, role, supplierReference, receiverReference, mediaType, keyId} = draft
     if (typeof contentId !== 'string' || (role !== 'receipt' && role !== 'service-acceptance')
       || (mediaType !== 'application/pdf' && mediaType !== 'application/xml') || typeof keyId !== 'string' || !agreementRef.test(keyId)
@@ -1905,7 +1915,9 @@ export class AntifraudGatewayClient {
       || typeof receiverReference !== 'string' || !fulfillmentReference.test(receiverReference) || receiverReference === supplierReference) {
       throw new Error('Invalid Gateway fulfillment review.')
     }
-    const original = decodeProtectedDocumentBytes(draft.original, 8 * 1024 * 1024)
+    const original = this.#registeredFulfillment
+      ? await this.#readRegisteredFulfillmentOriginal(requestId, contentId, mediaType, draft.totalBytes)
+      : decodeProtectedDocumentBytes(draft.original, 8 * 1024 * 1024)
     const payload = decodeProtectedDocumentBytes(draft.payload, 4096)
     assertSha3_384EvidenceContentIdMatchesDigest(contentId, createHash('sha3-384').update(original).digest('base64'))
     const statement: unknown = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(payload))
@@ -1917,14 +1929,28 @@ export class AntifraudGatewayClient {
     return {requestId, contentId, documentReference, role, supplierReference, receiverReference, mediaType, keyId, original, payload}
   }
 
+  async #readRegisteredFulfillmentOriginal(requestId: string, contentId: string, mediaType: string, totalBytes: unknown) {
+    assertSha3_384EvidenceContentId(contentId)
+    if (typeof totalBytes !== 'number' || !Number.isSafeInteger(totalBytes) || totalBytes < 1 || totalBytes > 8 * 1024 * 1024) {
+      throw new Error('Invalid Gateway fulfillment original length.')
+    }
+    const original = await this.#readRegisteredOriginal(contentId, 'fulfillment-original', totalBytes,
+      offset => fulfillmentMessage(requestId, 'read-fulfillment-original', 'GET', {offset}),
+      result => result.requestId === requestId && result.contentId === contentId && result.mediaType === mediaType
+        ? {fileName: 'fulfillment-original', mediaType} : undefined)
+    if (original.bytes.byteLength !== totalBytes) throw new Error('Invalid Gateway fulfillment original length.')
+    return Buffer.from(original.bytes)
+  }
+
   async submitFulfillmentProof(review: Pick<FulfillmentReview, 'requestId' | 'contentId' | 'documentReference'>, proof: string) {
     assertSha3_384EvidenceContentId(review.contentId)
     if (!fulfillmentRequestShape.test(review.requestId) || typeof proof !== 'string' || proof.length > 16384 || !detachedProof.test(proof)) {
       throw new TypeError('Invalid detached fulfillment proof.')
     }
-    const response = await this.#requestProtectedDocument(`${fulfillmentPath}/${review.requestId}/proofs`,
-      'POST', {proof}, 'fulfillment acceptance')
-    const receipt = await readProtectedDocumentJson(response, 4096)
+    const receipt = this.#registeredFulfillment
+      ? await this.#registeredOperationResult(fulfillmentMessage(review.requestId, 'submit-fulfillment-acceptance', 'POST', {proof}), 'receipt')
+      : await readProtectedDocumentJson(await this.#requestProtectedDocument(
+        `${fulfillmentPath}/${review.requestId}/proofs`, 'POST', {proof}, 'fulfillment acceptance'), 4096)
     if (receipt.status !== 'registered' || receipt.contentId !== review.contentId || receipt.documentReference !== review.documentReference) {
       throw new Error('Invalid Gateway fulfillment receipt.')
     }

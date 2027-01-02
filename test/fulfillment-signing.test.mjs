@@ -1,8 +1,10 @@
 // Flow contract: the same-origin receiver can review an exact version and use an enrolled wallet only after explicit approval. A substituted original or changed signing request reaches neither the wallet nor proof submission.
+// A registered session transports the addressed inbox, review and detached proof through encrypted POST only.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
-import {buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
+import {buildDidCommInlineBinaryAttachment, buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
+import {readDidCommCommunicationBatch} from 'antifraud-data-utils-ts/didcomm-contracts'
 import * as sdk from '../dist/index.js'
 
 const original = Buffer.from('%PDF-1.4\nReceipt\n%%EOF')
@@ -13,6 +15,71 @@ const payload = Buffer.from(JSON.stringify(subject))
 const ready = {contentId, documentReference: subject.documentReference, role: subject.role,
   supplierReference: subject.supplierReference, receiverReference: subject.receiverReference,
   mediaType: 'application/pdf', keyId: 'receiver:key', original: original.toString('base64'), payload: payload.toString('base64')}
+
+test('uses registered custody for fulfillment review and acceptance', async () => {
+  const requestId = 'request:' + 'a'.repeat(64)
+  const entry = {requestId, documentReference: subject.documentReference, role: subject.role, expiresAt: 1798319000000}
+  const receipt = {status: 'registered', contentId, documentReference: subject.documentReference}
+  const calls = []
+  let message
+  const portal = 'https://personal.example'
+  const route = sdk.createFulfillmentApprovalRoute({
+    portalOrigin: portal, gatewayEndpoint: 'https://gateway.example',
+    resolveSession: async () => ({
+      gatewayAccessToken: 'enrolled', async signReviewedFulfillment() {return 'header..proof'},
+      fulfillmentCommunication: {
+        async seal(current) {message = current; return 'a.b.c.d.e'},
+        async openVerifiedReply() {
+          const [communication] = readDidCommCommunicationBatch(message)
+          const [job] = communication.operations
+          assert.equal(job.type, 'Fulfillment')
+          const communicationId = communication.communication.id
+          const link = {inReplyTo: message.id, threadId: message.thid}
+          const {operation} = job.meta.request
+          calls.push(operation)
+          if (operation === 'list-fulfillment-requests') return {...link, results: [{communicationId, page: {entries: [entry]}}]}
+          assert.equal(job.id, requestId)
+          if (operation === 'prepare-fulfillment-acceptance') {
+            const {original: _original, ...review} = ready
+            return {...link, results: [{communicationId, review: {...review, totalBytes: original.length}}]}
+          }
+          if (operation === 'read-fulfillment-original') {
+            const attachment = buildDidCommInlineBinaryAttachment({id: 'original', mediaType: ready.mediaType, bytes: original})
+            return {...link, results: [{communicationId, original: {requestId, contentId, mediaType: ready.mediaType}}],
+              body: {data: [{type: 'Communication', id: communicationId,
+                meta: {artifactId: contentId, representation: 'fulfillment-original', offset: 0, totalBytes: original.length},
+                relationships: {attachments: {data: [{type: 'Attachment', id: attachment.id}]}}}]}, attachments: [attachment]}
+          }
+          assert.equal(operation, 'submit-fulfillment-acceptance')
+          assert.equal(job.meta.proof, 'header..proof')
+          return {...link, results: [{communicationId, receipt}]}
+        },
+      },
+    }),
+    async fetch(url, init) {
+      assert.equal(init.method, 'POST')
+      assert.deepEqual(JSON.parse(init.body), {request: 'a.b.c.d.e'})
+      const path = new URL(url).pathname
+      if (path === '/v1/didcomm/communications') return new Response(null, {status: 202})
+      assert.equal(path, '/v1/didcomm/communications/_result')
+      return Response.json({response: 'e.d.c.b.a'})
+    },
+  })
+  const endpoint = portal + '/api/documents/fulfillment'
+  const headers = {cookie: 'session=receiver', 'sec-fetch-site': 'same-origin'}
+  const inbox = await route(new Request(endpoint + '?inbox=1', {headers}))
+  assert.equal(inbox.status, 200)
+  assert.deepEqual(await inbox.json(), {entries: [entry]})
+  const review = await route(new Request(endpoint + '?request=' + requestId, {headers}))
+  assert.equal(review.status, 200)
+  const {reviewBinding} = await review.json()
+  const accepted = await route(new Request(endpoint, {method: 'POST', headers: {
+    ...headers, origin: portal, 'content-type': 'application/json',
+  }, body: JSON.stringify({requestId, reviewBinding})}))
+  assert.equal(accepted.status, 200)
+  assert.deepEqual(await accepted.json(), receipt)
+  assert.equal(calls.filter(operation => operation === 'submit-fulfillment-acceptance').length, 1)
+})
 
 test('binds portal confirmation and wallet submission to the reviewed receipt', async () => {
   let approve = 0
