@@ -2,12 +2,13 @@ import {createHash} from 'node:crypto'
 import {readProofDownloadQuery} from './proof-annex-query.js'
 import {readDocumentPortalJson} from './document-portal-json.js'
 import {
-  AntifraudGatewayClient, GatewayProtectedRequestError, agreementOfflineMediaType, type AgreementSigningRequest,
+  AntifraudGatewayClient, GatewayProtectedRequestError, agreementOfflineMediaType, type AgreementSigningRequest, type RegisteredInvoiceCommunication,
 } from './antifraud-gateway-client.js'
 
 export type ReviewedAgreementSigningIntent = Omit<AgreementSigningRequest, 'original'>
 export type AgreementPortalSession = Readonly<{
   gatewayAccessToken: string
+  agreementCommunication?: RegisteredInvoiceCommunication
   /** An enrolled wallet adapter approves and signs the exact intent for this authenticated session. */
   signReviewedAgreement?: (intent: ReviewedAgreementSigningIntent) => Promise<string>
 }>
@@ -47,6 +48,7 @@ export function createAgreementApprovalRoute(config: AgreementPortalConfiguratio
         baseUrl: gateway.origin,
         allowLocalTestEndpoint: config.allowLoopbackTest === true,
         bearerCredential: async () => session.gatewayAccessToken,
+        ...(session.agreementCommunication && {invoiceCommunication: session.agreementCommunication, registeredAgreementSigning: true}),
         fetch: (input, init) => (config.fetch ?? fetch)(input, {...init, signal: AbortSignal.timeout(12_000)}),
       })
       if (reading) {

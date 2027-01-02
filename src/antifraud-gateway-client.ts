@@ -4,7 +4,7 @@ import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
 import {educationBookletAnnexMessage, educationBookletListMessage, educationBookletPackageMessage} from './invoice-verification-communication.js'
 import {correlateInvoiceCommunicationReply, documentSectionReadMessage, documentSectionOriginalMessage, documentSectionLinkMessage, documentSectionUploadMessage,
-  invoiceIssuanceMessage, invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage, indexedInvoiceOriginalMessage, indexedInvoiceLinkMessage, type InvoiceLinkSelection, invoiceGrantMessage, type InvoiceGrantCommand, registeredInvoiceAnnexMessage, type InvoiceAnnexSelection,
+  agreementSigningMessage, invoiceIssuanceMessage, invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage, indexedInvoiceOriginalMessage, indexedInvoiceLinkMessage, type InvoiceLinkSelection, invoiceGrantMessage, type InvoiceGrantCommand, registeredInvoiceAnnexMessage, type InvoiceAnnexSelection,
   registeredOfflineInvoicePackageMessage, offlineInvoicePackageMediaType, type OfflineInvoicePackageSelection,
   maximumOfflinePackageReplyEnvelopeBytes, offlineInvoicePackageChunkSize,
   type RegisteredOperationResultField, type SectionLinkCommand, type RegisteredCommunicationMessage,
@@ -43,6 +43,7 @@ export type GatewayClientOptions = Readonly<{
   fetch?: typeof globalThis.fetch
   invoiceCommunication?: RegisteredInvoiceCommunication
   registeredSectionReads?: true
+  registeredAgreementSigning?: true
   /** Protected HTTP is permitted only for explicit loopback tests under NODE_ENV=test. */
   allowLocalTestEndpoint?: boolean
 }>
@@ -579,6 +580,7 @@ export class AntifraudGatewayClient {
   readonly #allowLocalTestEndpoint: boolean
   readonly #invoiceCommunication: GatewayClientOptions['invoiceCommunication']
   readonly #registeredSectionReads: boolean
+  readonly #registeredAgreementSigning: boolean
 
   constructor(options: GatewayClientOptions) {
     this.#baseUrl = options.baseUrl.replace(/\/$/u, '')
@@ -587,6 +589,7 @@ export class AntifraudGatewayClient {
     this.#allowLocalTestEndpoint = options.allowLocalTestEndpoint === true
     this.#invoiceCommunication = options.invoiceCommunication
     this.#registeredSectionReads = options.registeredSectionReads === true
+    this.#registeredAgreementSigning = options.registeredAgreementSigning === true
   }
 
   async verifyCredentialPresentation(input: CredentialPresentationSubmission): Promise<CredentialPresentationVerificationResult> {
@@ -1087,7 +1090,7 @@ export class AntifraudGatewayClient {
   }
 
   async #readRegisteredOriginal(
-    artifactId: string | undefined, representation: 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest' | 'education-booklet-annex' | 'education-booklet-package', limit: number,
+    artifactId: string | undefined, representation: 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest' | 'education-booklet-annex' | 'education-booklet-package' | 'agreement-original', limit: number,
     message: (offset: number) => RegisteredCommunicationMessage,
     identify: (result: Record<string, unknown>) => (Omit<OriginalArtifact, 'bytes'> & {contentId?: string}) | undefined,
     chunkBytes = invoiceCommunicationChunkSize,
@@ -1260,18 +1263,33 @@ export class AntifraudGatewayClient {
 
   async prepareAgreementApproval(manifestVersion: string): Promise<AgreementSigningRequest> {
     assertSha3_384EvidenceContentId(manifestVersion)
-    const response = await this.#requestProtectedDocument(
-      `${agreementPath}/${manifestVersion}/signing-request`, 'GET', undefined, 'agreement approval',
-    )
-    const draft = await readProtectedDocumentJson(response, 12 * 1024 * 1024)
+    const draft = this.#registeredAgreementSigning
+      ? await this.#registeredOperationResult(agreementSigningMessage(manifestVersion, 'prepare-agreement-signature', 'GET'), 'review')
+      : await readProtectedDocumentJson(await this.#requestProtectedDocument(
+        `${agreementPath}/${manifestVersion}/signing-request`, 'GET', undefined, 'agreement approval'), 12 * 1024 * 1024)
     const {documentContentId, signing, keyId} = draft
     if (draft.manifestVersion !== manifestVersion || typeof documentContentId !== 'string'
       || (signing !== 'independent' && signing !== 'ordered') || typeof keyId !== 'string' || !agreementRef.test(keyId)) {
       throw new Error('Invalid Gateway agreement review.')
     }
-    const original = decodeProtectedDocumentBytes(draft.original, 8 * 1024 * 1024)
+    const original = this.#registeredAgreementSigning
+      ? await this.#readRegisteredAgreementOriginal(manifestVersion, documentContentId, draft.totalBytes)
+      : decodeProtectedDocumentBytes(draft.original, 8 * 1024 * 1024)
     assertSha3_384EvidenceContentIdMatchesDigest(documentContentId, createHash('sha3-384').update(original).digest('base64'))
     return {manifestVersion, documentContentId, signing, keyId, original, payload: decodeProtectedDocumentBytes(draft.payload, 16384)}
+  }
+
+  async #readRegisteredAgreementOriginal(version: string, documentContentId: string, totalBytes: unknown) {
+    assertSha3_384EvidenceContentId(documentContentId)
+    if (typeof totalBytes !== 'number' || !Number.isSafeInteger(totalBytes) || totalBytes < 1 || totalBytes > 8 * 1024 * 1024) {
+      throw new Error('Invalid Gateway agreement original length.')
+    }
+    const original = await this.#readRegisteredOriginal(documentContentId, 'agreement-original', totalBytes,
+      offset => agreementSigningMessage(version, 'read-agreement-signing-original', 'GET', {offset}),
+      result => result.manifestVersion === version && result.documentContentId === documentContentId
+        ? {fileName: 'agreement-original', mediaType: 'application/octet-stream'} : undefined)
+    if (original.bytes.byteLength !== totalBytes) throw new Error('Invalid Gateway agreement original length.')
+    return Buffer.from(original.bytes)
   }
 
   async submitAgreementProof(manifestVersion: string, proof: string): Promise<AgreementApprovalReceipt> {
@@ -1279,10 +1297,10 @@ export class AntifraudGatewayClient {
     if (typeof proof !== 'string' || proof.length > 16384 || !detachedProof.test(proof)) {
       throw new TypeError('Invalid detached agreement proof.')
     }
-    const response = await this.#requestProtectedDocument(
-      `${agreementPath}/${manifestVersion}/proofs`, 'POST', {proof}, 'agreement approval',
-    )
-    const receipt = await readProtectedDocumentJson(response, 4096)
+    const receipt = this.#registeredAgreementSigning
+      ? await this.#registeredOperationResult(agreementSigningMessage(manifestVersion, 'submit-agreement-signature', 'POST', {proof}), 'receipt')
+      : await readProtectedDocumentJson(await this.#requestProtectedDocument(
+        `${agreementPath}/${manifestVersion}/proofs`, 'POST', {proof}, 'agreement approval'), 4096)
     const {status, signedCount, requiredCount} = receipt
     if (receipt.manifestVersion !== manifestVersion || typeof signedCount !== 'number' || !Number.isInteger(signedCount)
       || typeof requiredCount !== 'number' || !Number.isInteger(requiredCount) || requiredCount < 2 || requiredCount > 16
@@ -1725,7 +1743,7 @@ export class AntifraudGatewayClient {
       throw new TypeError('Invalid approved invoice reference.')
     }
     if (this.#invoiceCommunication) {
-      const summary = parseInvoiceIssuanceRequestSummary(await this.#registeredIssuanceResult(
+      const summary = parseInvoiceIssuanceRequestSummary(await this.#registeredOperationResult(
         invoiceIssuanceMessage(invoiceReference, 'stage-invoice-issuance', 'POST'), 'entry'))
       if (summary.invoiceReference !== invoiceReference) throw new Error('Invalid Gateway invoice issuance request.')
       return summary
@@ -1738,7 +1756,7 @@ export class AntifraudGatewayClient {
     entries: readonly InvoiceIssuanceRequestSummary[]; nextCursor?: string
   }>> {
     if (after !== undefined && !/^[0-9a-f]{64}$/u.test(after)) throw new TypeError('Invalid invoice request cursor.')
-    const page = this.#invoiceCommunication ? await this.#registeredIssuanceResult(invoiceIssuanceMessage(
+    const page = this.#invoiceCommunication ? await this.#registeredOperationResult(invoiceIssuanceMessage(
       'issuance-requests', 'list-invoice-issuance', 'GET', after === undefined ? {} : {cursor: after}), 'page')
       : await readProtectedDocumentJson(await this.#requestProtectedDocument(invoiceIssuancePath + '/requests', 'GET',
         undefined, 'invoice issuance', after), 32768)
@@ -1791,7 +1809,7 @@ export class AntifraudGatewayClient {
       || typeof proof !== 'string' || proof.length > 16384 || !detachedProof.test(proof)) {
       throw new TypeError('Invalid detached invoice issuance proof.')
     }
-    const receipt = this.#invoiceCommunication ? await this.#registeredIssuanceResult(invoiceIssuanceMessage(
+    const receipt = this.#invoiceCommunication ? await this.#registeredOperationResult(invoiceIssuanceMessage(
       requestId, 'commit-invoice-issuance', 'POST', {manifestVersion, proof}), 'receipt')
       : await readProtectedDocumentJson(await this.#requestProtectedDocument(invoiceIssuancePath + '/' + requestId + '/proofs',
         'POST', {manifestVersion, proof}, 'invoice issuance'), 4096)
@@ -1801,14 +1819,14 @@ export class AntifraudGatewayClient {
     return {status: 'registered' as const, manifestVersion}
   }
 
-  async #registeredIssuanceResult(message: RegisteredCommunicationMessage, field: RegisteredOperationResultField) {
+  async #registeredOperationResult(message: RegisteredCommunicationMessage, field: RegisteredOperationResultField) {
     const job = await this.#prepareInvoiceCommunication(message, field)
     await job.submit()
     return (await job.readReply()).result
   }
 
   async #prepareRegisteredIssuance(requestId: string, decodeManifest: (payload: Uint8Array) => InvoiceReviewManifest): Promise<InvoiceIssuanceReview> {
-    const {manifestVersion, keyId, manifestBytes, issuerReference, invoiceReference} = await this.#registeredIssuanceResult(
+    const {manifestVersion, keyId, manifestBytes, issuerReference, invoiceReference} = await this.#registeredOperationResult(
       invoiceIssuanceMessage(requestId, 'prepare-invoice-issuance', 'GET'), 'entry')
     if (typeof manifestVersion !== 'string' || typeof keyId !== 'string' || !agreementRef.test(keyId) || typeof manifestBytes !== 'number'
       || !Number.isSafeInteger(manifestBytes) || manifestBytes < 1 || manifestBytes > 65536) {

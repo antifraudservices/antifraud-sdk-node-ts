@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use registered Communication custody for agreement review, exact original retrieval and approval when the trusted portal session supplies it.
+
 ## 0.16.0 - 2027-01-01
 
 - Provide a shared configured education booklet handler for host-mounted sessions and registered Communication custody.
