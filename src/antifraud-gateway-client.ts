@@ -4,7 +4,7 @@ import {proofAnnexQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 import {readDocumentUploadRejection} from './document-upload-feedback.js'
 import {educationBookletAnnexMessage, educationBookletListMessage, educationBookletPackageMessage} from './invoice-verification-communication.js'
 import {correlateInvoiceCommunicationReply, documentSectionReadMessage, documentSectionOriginalMessage, documentSectionLinkMessage, documentSectionUploadMessage,
-  agreementSigningMessage, fulfillmentMessage, invoiceIssuanceMessage, invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage, indexedInvoiceOriginalMessage, indexedInvoiceLinkMessage, type InvoiceLinkSelection, invoiceGrantMessage, type InvoiceGrantCommand, registeredInvoiceAnnexMessage, type InvoiceAnnexSelection,
+  agreementSigningMessage, employmentEvidenceMessage, fulfillmentMessage, invoiceIssuanceMessage, invoiceSettlementMessage, invoiceCommunicationPath, invoiceCommunicationResultPath, invoiceVerificationMessage, invoiceDisclosureMessage, invoiceDisclosureDiscoveryMessage, invoiceIndexPageMessage, manualInvoiceUploadMessage, indexedInvoiceOriginalMessage, indexedInvoiceLinkMessage, type InvoiceLinkSelection, invoiceGrantMessage, type InvoiceGrantCommand, registeredInvoiceAnnexMessage, type InvoiceAnnexSelection,
   registeredOfflineInvoicePackageMessage, offlineInvoicePackageMediaType, type OfflineInvoicePackageSelection,
   maximumOfflinePackageReplyEnvelopeBytes, offlineInvoicePackageChunkSize,
   type RegisteredOperationResultField, type SectionLinkCommand, type RegisteredCommunicationMessage,
@@ -1096,7 +1096,7 @@ export class AntifraudGatewayClient {
   }
 
   async #readRegisteredOriginal(
-    artifactId: string | undefined, representation: 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest' | 'education-booklet-annex' | 'education-booklet-package' | 'agreement-original' | 'agreement-offline' | 'fulfillment-original', limit: number,
+    artifactId: string | undefined, representation: 'section-original' | 'indexed-invoice-original' | 'invoice-proof-annex' | 'invoice-offline-package' | 'issuance-original' | 'issuance-manifest' | 'education-booklet-annex' | 'education-booklet-package' | 'agreement-original' | 'agreement-offline' | 'fulfillment-original' | 'employment-evidence', limit: number,
     message: (offset: number) => RegisteredCommunicationMessage,
     identify: (result: Record<string, unknown>) => (Omit<OriginalArtifact, 'bytes'> & {contentId?: string}) | undefined,
     chunkBytes = invoiceCommunicationChunkSize,
@@ -1104,7 +1104,8 @@ export class AntifraudGatewayClient {
     let original: OriginalArtifact | undefined
     let resolvedContentId: string | undefined
     const field = representation === 'invoice-proof-annex' || representation === 'education-booklet-annex' ? 'annex'
-      : representation === 'invoice-offline-package' || representation === 'education-booklet-package' || representation === 'agreement-offline' ? 'archive' : 'original'
+      : representation === 'invoice-offline-package' || representation === 'education-booklet-package' || representation === 'agreement-offline'
+        || representation === 'employment-evidence' ? 'archive' : 'original'
     const replyLimit = chunkBytes === offlineInvoicePackageChunkSize ? maximumOfflinePackageReplyEnvelopeBytes : undefined
     for (let offset = 0; offset < (original?.bytes.byteLength ?? 1); offset += chunkBytes) {
       const request = await this.#prepareInvoiceCommunication(message(offset), field, undefined, replyLimit)
@@ -1225,6 +1226,34 @@ export class AntifraudGatewayClient {
       throw new Error('The expected education booklet package is unavailable.')
     }
     return original
+  }
+
+  /** Read the issued package for the current registered device and exact employment version. */
+  async readRegisteredEmploymentEvidence(version: string, paper: ProofAnnexPaper = 'a4'): Promise<OriginalArtifact> {
+    assertSha3_384EvidenceContentId(version)
+    if (paper !== 'a4' && paper !== 'letter') throw new TypeError('Invalid employment evidence paper size.')
+    const prepare = employmentEvidenceMessage(version, paper)
+    const archive = await this.#registeredOperationResult(prepare, 'archive')
+    const {contentId, totalBytes, expiresAt} = archive
+    const mediaType = 'application/json'
+    const currentSecond = () => Math.floor(Date.now() / 1000)
+    const matches = (candidate: Record<string, unknown>) => candidate.handle === prepare.id
+      && candidate.version === version && candidate.paper === paper && candidate.mediaType === mediaType
+      && candidate.totalBytes === totalBytes && candidate.expiresAt === expiresAt && candidate.contentId === contentId
+      && candidate.chunkBytes === offlineInvoicePackageChunkSize
+    if (!matches(archive) || typeof contentId !== 'string' || typeof expiresAt !== 'number'
+      || !Number.isSafeInteger(expiresAt) || expiresAt <= currentSecond()
+      || typeof totalBytes !== 'number' || !Number.isSafeInteger(totalBytes) || totalBytes < 1 || totalBytes > 2 * 1024 * 1024) {
+      throw new Error('The expected employment evidence is unavailable.')
+    }
+    assertSha3_384EvidenceContentId(contentId)
+    const artifact = await this.#readRegisteredOriginal(contentId, 'employment-evidence', totalBytes,
+      offset => employmentEvidenceMessage(version, paper, {exportHandle: prepare.id, offset}),
+      result => matches(result) ? {mediaType, fileName: 'employment-evidence.json'} : undefined, offlineInvoicePackageChunkSize)
+    if (artifact.bytes.byteLength !== totalBytes || expiresAt <= currentSecond()) {
+      throw new Error('The expected employment evidence is unavailable.')
+    }
+    return artifact
   }
 
   async downloadAgreementOfflinePackage(manifestVersion: string, format?: 'proof-annex', paper?: ProofAnnexPaper) {
