@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.16.0 - 2027-01-02
+
 - Require the shared registered custody resolver in configured fulfillment portals. The BFF refuses unregistered sessions before making a Gateway call.
 
 - Route fulfillment requests, exact original retrieval and receiver acceptance through registered encrypted Communications.
@@ -11,8 +13,6 @@
 - Carry authorized agreement invitation listing and publication through the registered encrypted portal transport.
 
 - Use registered Communication custody for agreement review, exact original retrieval and approval when the trusted portal session supplies it.
-
-## 0.16.0 - 2027-01-01
 
 - Provide a shared configured education booklet handler for host-mounted sessions and registered Communication custody.
 
