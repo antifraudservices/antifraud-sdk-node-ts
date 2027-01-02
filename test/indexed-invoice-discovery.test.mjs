@@ -1,4 +1,4 @@
-// Flow contract: only currently authorized, signed PDF versions in the recipient index can be listed. The browser receives a selection and cursor, without Gateway IDs or tokens.
+// Flow contract: only currently authorized, signed PDF versions in the recipient index can be listed. Each Gateway request is an encrypted Communication POST. The browser receives a selection and cursor, without Gateway IDs or tokens.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs'
@@ -29,36 +29,63 @@ function fixture(t) {
   let active = true
   let revoke = false
   let mismatch = false
+  let registered = true
+  let sequence = 0
   const details = new Map([[valid, 'invoice:clinic-1'], [hidden, 'invoice:other-sector']])
+  const envelopes = new Map()
   writeFileSync(authority, `module.exports = {
     accessKind: 'indexed', portalOrigin: '${portalOrigin}', gatewayEndpoint: '${gatewayEndpoint}',
     resolveInvoiceIndexSession(cookie) { return globalThis.__testInvoiceToken(cookie) },
+    resolveInvoiceIndexCommunication(cookie) { return globalThis.__testInvoiceCustody(cookie) },
     resolveDocument(cookie, reference, manifestVersion) {
       if (cookie === 'session=owner' && reference === 'invoice:clinic-1') return {issuerReference: 'org:clinic', pdf: {
         kind: 'indexed', invoiceReference: reference, manifestVersion, artifactId: '${valid}', issuerReference: 'org:clinic'
       }}
     }
   }`)
-  t.after(() => { delete globalThis.__testInvoiceToken })
+  t.after(() => {
+    delete globalThis.__testInvoiceToken
+    delete globalThis.__testInvoiceCustody
+  })
   globalThis.__testInvoiceToken = cookie => active && cookie === 'session=owner' ? 'current-gateway-token' : undefined
+  globalThis.__testInvoiceCustody = cookie => registered && active && cookie === 'session=owner' ? {
+    async seal(message) {
+      const ciphertext = 'header.key.iv.ciphertext' + ++sequence + '.tag'
+      envelopes.set(ciphertext, message)
+      return ciphertext
+    },
+    async openVerifiedReply(ciphertext) {
+      const message = envelopes.get(ciphertext)
+      const operation = message.attachments[0].data.json.data[0]
+      const {id: artifactId} = operation
+      const result = operation.type === 'InvoiceIndex' ? {page: {
+        entries: [valid, hidden, unsigned, xml].map(id => ({
+          artifactId: id, indexedAt, mediaType: id === xml ? 'application/xml' : 'application/pdf',
+          origin: 'uploaded', classification: 'https://schema.org/Invoice',
+        })), nextCursor: 'next-page',
+      }} : {receipt: {
+        artifactId: mismatch ? xml : artifactId, status: 'verified', invoiceReference: details.get(artifactId),
+        issuerReference: 'org:clinic', manifestVersion: version, invoiceOriginals: {pdfArtifactId: artifactId, ublArtifactId: xml},
+      }}
+      return {inReplyTo: message.id, threadId: message.thid,
+        results: [{communicationId: message.body.data[0].id, ...result}]}
+    },
+  } : undefined
   const mock = t.mock.method(globalThis, 'fetch', async (input, init) => {
     const {pathname, search} = new URL(input)
-    calls.push(pathname + search)
+    const operation = envelopes.get(JSON.parse(init.body).request)?.attachments[0].data.json.data[0]
+    assert.equal(init.method, 'POST')
+    assert.equal(search, '')
+    assert.ok(operation)
+    calls.push({pathname, operation})
     assert.equal(init.headers.authorization, 'Bearer current-gateway-token')
-    if (pathname === '/v1/document-index/invoices') {
-      return Response.json({entries: [valid, hidden, unsigned, xml].map(artifactId => ({
-        artifactId, indexedAt, mediaType: artifactId === xml ? 'application/xml' : 'application/pdf',
-        origin: 'uploaded', classification: 'https://schema.org/Invoice',
-      })), nextCursor: 'next-page'})
-    }
-    const artifactId = pathname.split('/').at(-2)
-    if (revoke) active = false
-    const invoiceReference = details.get(artifactId)
-    return Response.json(invoiceReference
-      ? {artifactId: mismatch ? xml : artifactId, status: 'verified', invoiceReference, issuerReference: 'org:clinic', manifestVersion: version}
-      : {artifactId, status: 'no-proof'})
+    if (operation.id === unsigned) return new Response(null, {status: 404})
+    if (revoke && operation.type !== 'InvoiceIndex') active = false
+    return pathname.endsWith('/_result') ? Response.json({response: JSON.parse(init.body).request})
+      : new Response(null, {status: 202})
   })
-  return {authority, calls, mock, revokeDuringProof() { revoke = true }, wrongProof() { mismatch = true }}
+  return {authority, calls, mock, revokeDuringProof() { revoke = true }, wrongProof() { mismatch = true },
+    withdrawCustody() { registered = false }}
 }
 
 test('returns only the exact authorized signed PDF and an opaque page cursor', async t => {
@@ -70,9 +97,20 @@ test('returns only the exact authorized signed PDF and an opaque page cursor', a
   assert.deepEqual(await response.json(), {
     entries: [{invoiceReference: 'invoice:clinic-1', invoiceVersion: version, indexedAt}], nextCursor: 'next-page',
   })
-  assert.equal(calls[0], '/v1/document-index/invoices?cursor=previous-page')
-  assert.equal(calls.length, 4)
-  assert.ok(calls.every(path => !path.includes(xml)))
+  assert.equal(calls[0].operation.meta.cursor, 'previous-page')
+  assert.deepEqual(calls.slice(0, 2).map(({pathname}) => pathname),
+    ['/v1/didcomm/communications', '/v1/didcomm/communications/_result'])
+  assert.equal(calls.length, 7)
+  assert.ok(calls.every(({operation}) => operation.id !== xml))
+})
+
+test('returns no invoice index when registered custody has been withdrawn', async t => {
+  const {authority, mock, withdrawCustody} = fixture(t)
+  const route = sdk.openConfiguredIndexedInvoiceDiscoveryRoute(authority)
+  withdrawCustody()
+  const response = await route(request())
+  assert.equal(response.status, 404)
+  assert.equal(mock.mock.callCount(), 0)
 })
 
 test('withholds all entries for revoked sessions and rejects invalid upstream proof bindings', async t => {

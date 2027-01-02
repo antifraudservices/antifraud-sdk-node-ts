@@ -1,6 +1,7 @@
 import {createRequire} from 'node:module'
 import {isAbsolute} from 'node:path'
-import {AntifraudGatewayClient, GatewayProtectedRequestError, invoiceIndexCursorShape} from './antifraud-gateway-client.js'
+import {AntifraudGatewayClient, GatewayProtectedRequestError, invoiceIndexCursorShape,
+  type RegisteredInvoiceCommunication} from './antifraud-gateway-client.js'
 
 type Authority = Readonly<{
   accessKind: 'indexed'
@@ -8,6 +9,7 @@ type Authority = Readonly<{
   gatewayEndpoint: string
   allowLoopbackTest?: boolean
   resolveInvoiceIndexSession(cookie: string): Promise<string | undefined>
+  resolveInvoiceIndexCommunication(cookie: string): Promise<RegisteredInvoiceCommunication | undefined>
   resolveDocument(cookie: string, invoiceReference: string, invoiceVersion: string): Promise<Readonly<{
     issuerReference: string
     pdf: Readonly<{kind: string; artifactId: string; invoiceReference: string; manifestVersion: string; issuerReference: string}>
@@ -22,6 +24,7 @@ export function openConfiguredIndexedInvoiceDiscoveryRoute(authorityPath: string
   if (!isAbsolute(authorityPath) || !authorityPath.endsWith('.cjs')) throw new Error('The invoice index authority is invalid.')
   const authority = createRequire(authorityPath)(authorityPath) as Authority
   if (authority?.accessKind !== 'indexed' || typeof authority.resolveInvoiceIndexSession !== 'function'
+    || typeof authority.resolveInvoiceIndexCommunication !== 'function'
     || typeof authority.resolveDocument !== 'function') throw new Error('The invoice index authority is invalid.')
   const portal = new URL(authority.portalOrigin)
   const gateway = new URL(authority.gatewayEndpoint)
@@ -46,14 +49,21 @@ export function openConfiguredIndexedInvoiceDiscoveryRoute(authorityPath: string
     try {
       const token = await authority.resolveInvoiceIndexSession(cookie)
       if (!token) return unavailable()
+      const invoiceCommunication = await authority.resolveInvoiceIndexCommunication(cookie)
+      if (!invoiceCommunication) return unavailable()
       const client = new AntifraudGatewayClient({baseUrl: gateway.origin, allowLocalTestEndpoint: loopback,
-        bearerCredential: async () => token})
+        bearerCredential: async () => token, invoiceCommunication})
+      const sessionStillCurrent = async () => await authority.resolveInvoiceIndexSession(cookie) === token
+        && Boolean(await authority.resolveInvoiceIndexCommunication(cookie))
       try {
         const page = await client.listIndexedInvoicePdfCandidates(cursor ?? undefined)
         const entries = []
         for (let offset = 0; offset < page.entries.length; offset += 5) {
           const candidates = await Promise.all(page.entries.slice(offset, offset + 5).map(async ({artifactId, indexedAt}) => {
-            const proof = await client.readIndexedInvoicePdfProof(artifactId)
+            const proof = await client.readIndexedInvoicePdfProof(artifactId).catch(error => {
+              if (error instanceof GatewayProtectedRequestError && error.status === 404) return undefined
+              throw error
+            })
             if (!proof) return
             const {invoiceReference, invoiceVersion, issuerReference} = proof
             const selection = await authority.resolveDocument(cookie, invoiceReference, invoiceVersion)
@@ -65,10 +75,10 @@ export function openConfiguredIndexedInvoiceDiscoveryRoute(authorityPath: string
           }))
           entries.push(...candidates.filter(item => item !== undefined))
         }
-        if (await authority.resolveInvoiceIndexSession(cookie) !== token) return unavailable()
+        if (!await sessionStillCurrent()) return unavailable()
         return reply({entries, ...(page.nextCursor ? {nextCursor: page.nextCursor} : {})}, 200)
       } catch (error) {
-        if (await authority.resolveInvoiceIndexSession(cookie) !== token
+        if (!await sessionStillCurrent()
           || (error instanceof GatewayProtectedRequestError && [401, 403, 404].includes(error.status))) return unavailable()
         throw error
       }
