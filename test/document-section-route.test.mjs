@@ -2,8 +2,12 @@
 // Registered original downloads reassemble correlated DIDComm attachments and withhold every byte on later denial or digest mismatch.
 // Registered uploads bind the original attachment, retain the existing portal size bound and require a correlated receipt.
 // Registered link filing pins the provider preview and sends only encrypted Communications to the Gateway.
+// A mounted portal requires registered custody for every request, without an environment switch or a direct Gateway fallback.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
+import {mkdtemp, rm, writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
 import test from 'node:test'
 import {buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
 import * as sdk from '../dist/index.js'
@@ -20,6 +24,38 @@ const entryId = createHash('sha256').update(JSON.stringify([documentReference, a
 const classification = 'https://schema.org/DigitalDocument'
 const entry = {entryId, artifactId, documentReference, classification, origin: 'uploaded', mediaType: 'application/pdf',
   indexedAt: '2026-12-26T20:00:00.000Z'}
+
+test('mounted document sections deny missing and withdrawn custody without contacting the Gateway', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'af-section-session-'))
+  const missing = join(directory, 'missing.cjs')
+  const withdrawn = join(directory, 'withdrawn.cjs')
+  const session = "exports.resolveDocumentSession = async () => ({gatewayAccessToken: 'scoped'})"
+  await writeFile(missing, session)
+  await writeFile(withdrawn, session + '\nexports.resolveSectionCommunication = async () => undefined')
+  const settings = {
+    ANTIFRAUD_DOCUMENT_PORTAL_ORIGIN: portal, ANTIFRAUD_DOCUMENT_GATEWAY_ORIGIN: gateway,
+    ANTIFRAUD_DOCUMENT_REGISTERED_SECTION_READS: 'false', ANTIFRAUD_DOCUMENT_SESSION_MODULE: missing,
+  }
+  const keys = Object.keys(settings)
+  const previous = new Map(keys.map(key => [key, process.env[key]]))
+  t.after(async () => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    await rm(directory, {recursive: true, force: true})
+  })
+  Object.assign(process.env, settings)
+  const upstream = t.mock.method(globalThis, 'fetch', async () => new Response(null, {status: 404}))
+  for (const file of [missing, withdrawn]) {
+    process.env.ANTIFRAUD_DOCUMENT_SESSION_MODULE = file
+    const response = await sdk.serveConfiguredDocumentSections(new Request(api,
+      {headers: {cookie: 'session=holder', 'sec-fetch-site': 'same-origin'}}))
+    assert.equal(response.status, 503)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+  }
+  assert.equal(upstream.mock.callCount(), 0)
+})
 
 test('files the exact browser upload by encrypted POST and verifies the receipt', async () => {
   const large = Buffer.concat([pdf, Buffer.alloc(700 * 1024 - pdf.length, 32)])

@@ -338,15 +338,18 @@ reference and receives the private balance and receipt projection.
 The host derives the exact authorized version and Gateway token and
 rechecks them before releasing the response. The route serves GET only.
 
-For a registered section deployment, the shared document BFF seals the
-section upload as an encrypted Communication and submits it by POST.
+The configured document BFF requires `resolveSectionCommunication(cookie)`
+for the current session and uses encrypted POST for section reads and
+filing. It seals each section upload as an encrypted Communication.
 It places the original in the top-level DIDComm attachments and checks
 that the correlated filing receipt matches the exact uploaded version.
 The original remains limited to 700 KiB. Enable registered section uploads
 in the Gateway and configure its enrolled writer and custody before using
 this BFF path.
 
-For registered education booklet listing, supply
+The configured education booklet BFF requires
+`resolveInvoiceCommunication(cookie)` on its mounted authority for lists,
+packages and printable annexes. When constructing the route directly, supply
 `resolveBookletCommunication` to `createEducationBookletRoute`. Resolve
 custody from the authenticated holder session. The BFF submits and retrieves
 the list through encrypted POST and returns only the correlated education

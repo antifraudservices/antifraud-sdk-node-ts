@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Require enrolled Communications for configured document sections and education booklets. A mounted portal without current custody fails closed.
+
 ## 0.16.1 - 2027-01-02
 
 - Require registered holder custody for clinic invoice discovery. List and check exact invoice versions through encrypted Gateway POSTs and omit candidates with unavailable proof.
