@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.17.0 - 2027-01-02
+
 - Read an issued employment evidence package over registered encrypted Gateway
   POSTs. The Personal BFF returns the complete verified archive for the
   selected version only after validating the session and device custody.
