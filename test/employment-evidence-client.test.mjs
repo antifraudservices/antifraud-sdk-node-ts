@@ -97,7 +97,9 @@ test('the Personal BFF exports only for a same-origin session with registered de
   const route = sdk.createEmploymentEvidenceRoute({
     portalOrigin, gatewayEndpoint: options.baseUrl, fetch: options.fetch,
     async resolveSession(cookie) {if (cookie === 'session=active') return {gatewayAccessToken: 'scoped'}},
-    async resolveCommunication(cookie) {if (cookie === 'session=active' && enrolled) return options.invoiceCommunication},
+    async resolveCommunication(cookie, token) {
+      if (cookie === 'session=active' && token === 'scoped' && enrolled) return options.invoiceCommunication
+    },
   })
   let enrolled = false
   function post({cookie = 'session=active', origin = portalOrigin, body = {version, paper: 'letter'}} = {}) {

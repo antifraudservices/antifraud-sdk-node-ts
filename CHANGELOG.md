@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bind employment evidence requests to the device custody resolved for the same portal session and Gateway credential.
+
 ## 0.17.0 - 2027-01-02
 
 - Read an issued employment evidence package over registered encrypted Gateway
