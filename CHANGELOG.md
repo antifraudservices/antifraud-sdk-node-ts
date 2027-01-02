@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Read an issued employment evidence package over registered encrypted Gateway
+  POSTs. The Personal BFF returns the complete verified archive for the
+  selected version only after validating the session and device custody.
+
 ## 0.16.1 - 2027-01-02
 
 - Require registered custody in the standing invoice access BFF. List, create and withdraw rules through encrypted Gateway POST and verify the correlated receipt.

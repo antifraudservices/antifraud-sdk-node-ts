@@ -20,6 +20,7 @@ export * from './quickbooks-bill-review.js'
 export * from './agreement-approval-route.js'
 
 export * from './education-booklet-route.js'
+export * from './employment-evidence-route.js'
 export {readProofDownloadQuery, type ProofAnnexPaper} from './proof-annex-query.js'
 
 export * from './document-section-route.js'

@@ -681,3 +681,21 @@ UBL representation follow the existing separate invoice issuance process.
 ## Portal support transport
 
 Use `antifraud-sdk-node-ts/portal-support-browser` for the same-origin support API in a user-facing application. Use `antifraud-sdk-node-ts/portal-support-route` on the server and supply the existing portal identity verifier. The server binds writes and reads to a verified issuer and account. Configure separate backend credentials per environment. Guest submission is opt-in per environment and must be protected by the host's intake controls.
+
+
+### Export reviewed employment evidence
+
+The Personal BFF can mount `createConfiguredEmploymentEvidenceHandler()` as
+a POST handler. The browser submits `{version, paper}` from a same-origin
+session. Use an exact issued employment version. Paper can be `a4` or
+`letter` and defaults to A4. The trusted document session module supplies
+the access token and registered device Communication for the same session.
+The Gateway resolves the current employer, relationship and holder key.
+
+The SDK prepares the short-lived export over encrypted Communication POST
+and retrieves the bounded chunks over the same exchange. It verifies
+the handle, version, paper, expiry and the complete byte digest before
+returning a private JSON attachment. The package preserves the signed
+attestation, two QR parts, signed status snapshot and printable annex.
+Verifiers still apply the employment signature and status verification
+policy when using the exported evidence.
