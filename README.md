@@ -295,6 +295,13 @@ same-origin and session checks. It exchanges the proof and pinned download
 requests over registered Communications, rechecks the session before
 replying and returns only a minimal public summary or the exact file.
 
+The configured clinic invoice list requires `resolveInvoiceIndexSession(cookie)`
+and `resolveInvoiceIndexCommunication(cookie)` on its server-owned authority.
+The BFF uses that holder's registered custody to fetch the page and verify
+each PDF by encrypted POST. The existing `resolveDocument` decision selects
+which exact versions the portal may show. A candidate with unavailable proof
+is omitted, and a withdrawn session or custody withholds the page.
+
 For a registered index reader, omit the manifest version from
 `readVerifiedIndexedInvoiceRepresentations(artifactId)` to discover the
 current verified version over encrypted POST. Supply the returned version
