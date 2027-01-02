@@ -49,7 +49,7 @@ export function openConfiguredVersionedInvoiceBalanceRoute(authorityPath: string
     resolveSettlementSelection: VersionedConfiguration['resolveSelection']
   }
   if (authority?.accessKind !== accessKind || typeof authority.resolveSettlementSelection !== 'function'
-    || (authority.resolveSettlementCommunication !== undefined && typeof authority.resolveSettlementCommunication !== 'function')) {
+    || typeof authority.resolveSettlementCommunication !== 'function') {
     throw new Error('Invoice settlement portal configuration is invalid.')
   }
   return createVersionedInvoiceBalanceRoute({
@@ -57,9 +57,7 @@ export function openConfiguredVersionedInvoiceBalanceRoute(authorityPath: string
     gatewayEndpoint: authority.gatewayEndpoint,
     allowLoopbackTest: authority.allowLoopbackTest === true,
     resolveSelection: authority.resolveSettlementSelection.bind(authority),
-    ...(authority.resolveSettlementCommunication && {
-      resolveSettlementCommunication: authority.resolveSettlementCommunication.bind(authority),
-    }),
+    resolveSettlementCommunication: authority.resolveSettlementCommunication.bind(authority),
   })
 }
 

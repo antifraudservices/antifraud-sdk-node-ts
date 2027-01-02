@@ -2,7 +2,7 @@
 // New Gateways return a complete, internally consistent allocation. A legacy balance-only response remains readable without assuming either party's responsibility.
 // A portal balance view pins the version and exposes confirmed amounts without revealing internal receipt, payer or adjudication identifiers.
 // The client requests the exact signed version on the wire before the Gateway reads or records a receipt.
-// The registered balance route uses only signed encrypted Gateway POST and withholds a reply with a substituted correlation, invoice version, or extra private fields.
+// The configured balance route requires a separately enrolled settlement transport. The registered balance route uses only signed encrypted Gateway POST and withholds a reply with a substituted correlation, invoice version, or extra private fields.
 // The recording client reuses its exact sealed request and requires a durable receipt acknowledgment without disclosing provider receipt details.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
@@ -204,23 +204,32 @@ test('withholds the versioned balance when the current authorization changes dur
 })
 
 
-test('loads settlement authority only from the expected deployment-owned portal role', t => {
+test('requires the configured holder or disclosed role and its own registered settlement custody', t => {
   const directory = mkdtempSync(join(tmpdir(), 'invoice-authority-'))
   t.after(() => rmSync(directory, {recursive: true, force: true}))
-  const path = join(directory, 'authority.cjs')
-  writeFileSync(path, `module.exports = {
-    accessKind: 'indexed', portalOrigin: '${portalOrigin}', gatewayEndpoint: '${gatewayEndpoint}',
-    async resolveSettlementSelection() { return undefined }
-  }`)
+  const configure = (name, accessKind, methods) => {
+    const path = join(directory, name + '.cjs')
+    writeFileSync(path, `module.exports = {
+      accessKind: '${accessKind}', portalOrigin: '${portalOrigin}', gatewayEndpoint: '${gatewayEndpoint}',
+      ${methods}
+    }`)
+    return path
+  }
+  const separateSelection = 'async resolveSettlementSelection() { return undefined }'
   assert.throws(() => sdk.openConfiguredVersionedInvoiceBalanceRoute('./authority.cjs', 'indexed'), /configuration is invalid/)
-  assert.throws(() => sdk.openConfiguredVersionedInvoiceBalanceRoute(path, 'disclosed'), /configuration is invalid/)
-  assert.equal(typeof sdk.openConfiguredVersionedInvoiceBalanceRoute(path, 'indexed'), 'function')
-  const documentsOnly = join(directory, 'documents-only.cjs')
-  writeFileSync(documentsOnly, `module.exports = {
-    accessKind: 'indexed', portalOrigin: '${portalOrigin}', gatewayEndpoint: '${gatewayEndpoint}',
-    async resolveSelection() { throw new Error('document consent grants must be independent') }
-  }`)
-  assert.throws(() => sdk.openConfiguredVersionedInvoiceBalanceRoute(documentsOnly, 'indexed'), /configuration is invalid/)
+  for (const accessKind of ['indexed', 'disclosed']) {
+    const missing = configure(accessKind + '-missing', accessKind, separateSelection)
+    assert.throws(() => sdk.openConfiguredVersionedInvoiceBalanceRoute(missing, accessKind), /configuration is invalid/)
+    const badCustody = configure(accessKind + '-wrong-custody', accessKind, separateSelection + ', resolveSettlementCommunication: true')
+    assert.throws(() => sdk.openConfiguredVersionedInvoiceBalanceRoute(badCustody, accessKind), /configuration is invalid/)
+    const documentsOnly = configure(accessKind + '-documents', accessKind,
+      'async resolveSelection() { throw new Error("document consent grants must be independent") }')
+    assert.throws(() => sdk.openConfiguredVersionedInvoiceBalanceRoute(documentsOnly, accessKind), /configuration is invalid/)
+    const ready = configure(accessKind + '-ready', accessKind, separateSelection + ', async resolveSettlementCommunication() {}')
+    assert.equal(typeof sdk.openConfiguredVersionedInvoiceBalanceRoute(ready, accessKind), 'function')
+    const otherKind = accessKind === 'indexed' ? 'disclosed' : 'indexed'
+    assert.throws(() => sdk.openConfiguredVersionedInvoiceBalanceRoute(ready, otherKind), /configuration is invalid/)
+  }
 })
 
 
