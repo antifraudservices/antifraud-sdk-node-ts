@@ -360,6 +360,15 @@ packages. The server-only session module must supply
 continues to call the same-origin document route without holding Gateway
 credentials.
 
+For delivery and service acceptance, both portals mount
+`serveConfiguredFulfillmentApproval`. The same trusted session module must
+export `resolveDocumentSession(cookie)` and
+`resolveInvoiceCommunication(cookie, gatewayAccessToken)`. The BFF stops
+before contacting the Gateway if the session has no registered custody.
+The session provides `signReviewedFulfillment` when its holder can sign the
+exact reviewed original. Gateway submission and result reads both use
+encrypted POST.
+
 For registered settlement reads, use
 `AntifraudGatewayClient.readRegisteredInvoiceSettlement` with registered
 custody and the exact signed invoice version. The client sends the

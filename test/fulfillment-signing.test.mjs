@@ -2,6 +2,9 @@
 // A registered session transports the addressed inbox, review and detached proof through encrypted POST only.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
+import {mkdtemp, rm, writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
 import test from 'node:test'
 import {buildDidCommInlineBinaryAttachment, buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
 import {readDidCommCommunicationBatch} from 'antifraud-data-utils-ts/didcomm-contracts'
@@ -79,6 +82,45 @@ test('uses registered custody for fulfillment review and acceptance', async () =
   assert.equal(accepted.status, 200)
   assert.deepEqual(await accepted.json(), receipt)
   assert.equal(calls.filter(operation => operation === 'submit-fulfillment-acceptance').length, 1)
+})
+
+test('the configured portal uses the shared custody resolver and fails closed without it', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'af-fulfillment-config-'))
+  const snapshot = {...process.env}
+  const config = {
+    ANTIFRAUD_DOCUMENT_PORTAL_ORIGIN: 'https://personal.example',
+    ANTIFRAUD_DOCUMENT_GATEWAY_ORIGIN: 'https://gateway.example',
+    ANTIFRAUD_DOCUMENT_SESSION_MODULE: join(directory, 'missing-custody.cjs'),
+  }
+  t.after(async () => {
+    for (const key of Object.keys(config)) {
+      if (snapshot[key] === undefined) delete process.env[key]
+      else process.env[key] = snapshot[key]
+    }
+    await rm(directory, {recursive: true})
+  })
+  Object.assign(process.env, config)
+  const session = "exports.resolveDocumentSession = async () => ({gatewayAccessToken: 'enrolled'});"
+  await writeFile(config.ANTIFRAUD_DOCUMENT_SESSION_MODULE, session)
+  const calls = t.mock.method(globalThis, 'fetch', async () => new Response(null, {status: 403}))
+  const inbox = () => sdk.serveConfiguredFulfillmentApproval(new Request(
+    'https://personal.example/api/documents/fulfillment?inbox=1',
+    {headers: {cookie: 'session=receiver', 'sec-fetch-site': 'same-origin'}},
+  ))
+  assert.equal((await inbox()).status, 503)
+  assert.equal(calls.mock.callCount(), 0)
+  process.env.ANTIFRAUD_DOCUMENT_SESSION_MODULE = join(directory, 'enrolled.cjs')
+  await writeFile(process.env.ANTIFRAUD_DOCUMENT_SESSION_MODULE, session + `
+    exports.resolveInvoiceCommunication = async (cookie, token) => {
+      if (cookie !== 'session=receiver' || token !== 'enrolled') throw Error('Wrong binding.')
+      return {seal: async () => 'a.b.c.d.e', openVerifiedReply: async () => undefined}
+    };
+  `)
+  assert.equal((await inbox()).status, 403)
+  const [[input, init]] = calls.mock.calls.map(call => call.arguments)
+  assert.equal(new URL(input).pathname, '/v1/didcomm/communications')
+  assert.equal(init.method, 'POST')
+  assert.deepEqual(JSON.parse(init.body), {request: 'a.b.c.d.e'})
 })
 
 test('binds portal confirmation and wallet submission to the reviewed receipt', async () => {
