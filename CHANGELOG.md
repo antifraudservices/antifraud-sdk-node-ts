@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Require the shared registered custody resolver in configured fulfillment portals. The BFF refuses unregistered sessions before making a Gateway call.
+
 - Route fulfillment requests, exact original retrieval and receiver acceptance through registered encrypted Communications.
 
 - Download verified agreement packages and printable annexes through encrypted Communications and release only the complete digest-checked export.

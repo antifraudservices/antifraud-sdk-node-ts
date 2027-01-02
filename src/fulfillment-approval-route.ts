@@ -26,9 +26,19 @@ export async function serveConfiguredFulfillmentApproval(request: Request): Prom
   if (!portalOrigin || !gatewayEndpoint || !modulePath || !isAbsolute(modulePath) || !modulePath.endsWith('.cjs')) return unavailable()
   try {
     const resolve = process.getBuiltinModule('node:module')?.createRequire(modulePath)
-    const trusted = resolve?.(modulePath) as {resolveDocumentSession?: Configuration['resolveSession']}
-    if (typeof trusted?.resolveDocumentSession !== 'function') return unavailable()
-    return await createFulfillmentApprovalRoute({portalOrigin, gatewayEndpoint, resolveSession: trusted.resolveDocumentSession,
+    const trusted = resolve?.(modulePath) as {
+      resolveDocumentSession?: Configuration['resolveSession']
+      resolveInvoiceCommunication?: (cookie: string, token: string) => Promise<RegisteredInvoiceCommunication | undefined>
+    } | undefined
+    const resolveSession = trusted?.resolveDocumentSession
+    const resolveCommunication = trusted?.resolveInvoiceCommunication
+    if (typeof resolveSession !== 'function' || typeof resolveCommunication !== 'function') return unavailable()
+    return await createFulfillmentApprovalRoute({portalOrigin, gatewayEndpoint, async resolveSession(cookie) {
+      const session = await resolveSession(cookie)
+      if (!session?.gatewayAccessToken) return undefined
+      const fulfillmentCommunication = await resolveCommunication(cookie, session.gatewayAccessToken)
+      return fulfillmentCommunication ? {...session, fulfillmentCommunication} : undefined
+    },
       allowLoopbackTest: process.env.NODE_ENV !== 'production' && process.env.ANTIFRAUD_DOCUMENT_LOOPBACK_TEST === 'true'})(request)
   } catch {
     return unavailable()
