@@ -1,6 +1,7 @@
 // Flow contract: fetch an agreement's reviewed bytes through the scoped BFF, verify the original, and require the same signing payload at approval. Only the trusted current wallet connection is invoked. Reject cross-origin requests, changed payloads, wrong originals, extra authority fields and invalid Gateway receipts. Preserve printable and package availability for completed inbox entries with current export permission. A filing owner can submit only an approved agreement version for invitation publication. Download a completed agreement only through the authenticated same-origin route and forward the bounded private package or printable annex in its declared format and supported paper size.
 // When the session provides registered agreement custody, review, original retrieval and approval use only encrypted POST to the Gateway.
 // The same registered BFF session lists addressed invitations and submits a publication request without a direct Gateway URL.
+// The registered download correlates preparation and chunks and checks the complete file digest before returning a private package or printable annex.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
@@ -22,6 +23,10 @@ const receipt = {manifestVersion: version, status: 'awaiting-signatures', signed
 test('the agreement BFF uses registered custody for review and proof submission', async () => {
   let current
   let originalReply = original
+  let exportHandle
+  let exportExpires
+  let corruptExport = false
+  const packageText = JSON.stringify({profile: 'offline-agreement', fixture: 'X'.repeat(300_000)})
   const jobs = []
   const path = '/v1/didcomm/communications'
   const route = sdk.createAgreementApprovalRoute({
@@ -46,6 +51,29 @@ test('the agreement BFF uses registered custody for review and proof submission'
             return {...reply, results: [{communicationId, page: {entries: [], canPublishInvitations: true}}]}
           }
           assert.equal(job.id, version)
+          if (operation === 'prepare-agreement-offline' || operation === 'read-agreement-offline') {
+            const annex = job.meta.format === 'proof-annex'
+            const bytes = Buffer.from(annex ? '%PDF-1.4\nSigned verification annex' : packageText)
+            const mediaType = annex ? 'application/pdf' : sdk.agreementOfflineMediaType
+            if (operation === 'prepare-agreement-offline') {
+              exportHandle = current.id
+              exportExpires = Math.floor(Date.now() / 1000) + 60
+            }
+            const archive = {handle: exportHandle, manifestVersion: version, format: job.meta.format,
+              ...(annex ? {paper: 'a4'} : {}), mediaType, totalBytes: bytes.length, contentId: cid(bytes),
+              expiresAt: exportExpires, chunkBytes: 256 * 1024}
+            const envelope = {...reply, results: [{communicationId, archive}]}
+            if (operation === 'prepare-agreement-offline') return envelope
+            assert.equal(job.meta.exportHandle, exportHandle)
+            const {offset} = job.meta
+            const chunk = bytes.subarray(offset, offset + archive.chunkBytes)
+            const attachment = buildDidCommInlineBinaryAttachment({
+              id: 'export', mediaType, bytes: corruptExport && offset > 0 ? Buffer.alloc(chunk.length, 1) : chunk,
+            })
+            return {...envelope, attachments: [attachment], body: {data: [{type: 'Communication', id: communicationId,
+              meta: {artifactId: archive.contentId, representation: 'agreement-offline', offset, totalBytes: bytes.length},
+              relationships: {attachments: {data: [{type: 'Attachment', id: attachment.id}]}}}]}}
+          }
           if (operation === 'publish-agreement-invitations') {
             return {...reply, results: [{communicationId, receipt: {manifestVersion: version, status: 'published'}}]}
           }
@@ -102,6 +130,17 @@ test('the agreement BFF uses registered custody for review and proof submission'
   originalReply = original
   assert.deepEqual(await (await approve()).json(), receipt)
   assert.equal(jobs.filter(operation => operation === 'submit-agreement-signature').length, 1)
+  const download = (format = '') => route(new Request(url + '?version=' + version + '&offline=1' + format, {headers}))
+  const pack = await download()
+  assert.equal(pack.status, 200)
+  assert.equal(pack.headers.get('content-type'), sdk.agreementOfflineMediaType)
+  assert.equal(await pack.text(), packageText)
+  const annex = await download('&format=proof-annex&paper=a4')
+  assert.equal(annex.status, 200)
+  assert.equal(annex.headers.get('content-type'), 'application/pdf')
+  assert.match(await annex.text(), /^%PDF-/u)
+  corruptExport = true
+  assert.equal((await download()).status, 502)
 })
 
 test('an explicit review handoff can invoke only the current wallet with authoritative signing bytes', async () => {
