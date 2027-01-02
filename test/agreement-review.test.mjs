@@ -1,8 +1,10 @@
 // Flow contract: fetch an agreement's reviewed bytes through the scoped BFF, verify the original, and require the same signing payload at approval. Only the trusted current wallet connection is invoked. Reject cross-origin requests, changed payloads, wrong originals, extra authority fields and invalid Gateway receipts. Preserve printable and package availability for completed inbox entries with current export permission. A filing owner can submit only an approved agreement version for invitation publication. Download a completed agreement only through the authenticated same-origin route and forward the bounded private package or printable annex in its declared format and supported paper size.
+// When the session provides registered agreement custody, review, original retrieval and approval use only encrypted POST to the Gateway.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
-import {buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
+import {buildDidCommInlineBinaryAttachment, buildSha3_384EvidenceContentIdFromDigest} from 'antifraud-data-utils-ts'
+import {readDidCommCommunicationBatch} from 'antifraud-data-utils-ts/didcomm-contracts'
 import * as sdk from '../dist/index.js'
 
 const portal = 'https://portal.example'
@@ -15,6 +17,77 @@ const draft = {manifestVersion: version, documentContentId: cid(original), origi
   payload: manifest.toString('base64'), signing: 'ordered', keyId: 'wallet:billing'}
 const proof = 'a..b'
 const receipt = {manifestVersion: version, status: 'awaiting-signatures', signedCount: 1, requiredCount: 2}
+
+test('the agreement BFF uses registered custody for review and proof submission', async () => {
+  let current
+  let originalReply = original
+  const jobs = []
+  const path = '/v1/didcomm/communications'
+  const route = sdk.createAgreementApprovalRoute({
+    portalOrigin: portal, gatewayEndpoint: gateway,
+    resolveSession: async () => ({
+      gatewayAccessToken: 'scoped',
+      agreementCommunication: {
+        async seal(message) {
+          current = message
+          return 'a.b.c.d.e'
+        },
+        async openVerifiedReply() {
+          const [entry] = readDidCommCommunicationBatch(current)
+          const [job] = entry.operations
+          assert.equal(job.type, 'Agreement')
+          assert.equal(job.id, version)
+          const communicationId = entry.communication.id
+          const reply = {inReplyTo: current.id, threadId: current.thid}
+          const {operation} = job.meta.request
+          jobs.push(operation)
+          if (operation === 'prepare-agreement-signature') {
+            const {original: _original, ...review} = draft
+            return {...reply, results: [{communicationId, review: {...review, totalBytes: original.length}}]}
+          }
+          if (operation === 'read-agreement-signing-original') {
+            const attachment = buildDidCommInlineBinaryAttachment({
+              id: 'original', mediaType: 'application/octet-stream', bytes: originalReply,
+            })
+            return {...reply, results: [{communicationId, original: {manifestVersion: version, documentContentId: draft.documentContentId}}],
+              body: {data: [{type: 'Communication', id: communicationId,
+                meta: {artifactId: draft.documentContentId, representation: 'agreement-original', offset: 0, totalBytes: originalReply.length},
+                relationships: {attachments: {data: [{type: 'Attachment', id: attachment.id}]}}}]}, attachments: [attachment]}
+          }
+          assert.equal(operation, 'submit-agreement-signature')
+          assert.equal(job.meta.proof, proof)
+          return {...reply, results: [{communicationId, receipt}]}
+        },
+      },
+      async signReviewedAgreement(intent) {
+        assert.deepEqual(Buffer.from(intent.payload), manifest)
+        return proof
+      },
+    }),
+    async fetch(url, init) {
+      const target = new URL(url)
+      assert.equal(target.origin, gateway)
+      assert.equal(init.method, 'POST')
+      assert.deepEqual(JSON.parse(init.body), {request: 'a.b.c.d.e'})
+      if (target.pathname === path) return new Response(null, {status: 202})
+      assert.equal(target.pathname, path + '/_result')
+      return Response.json({response: 'e.d.c.b.a'})
+    },
+  })
+  const url = portal + '/api/documents/agreements'
+  const headers = {cookie: 'session=owner', 'sec-fetch-site': 'same-origin'}
+  const review = await route(new Request(url + '?version=' + version, {headers}))
+  assert.equal(review.status, 200)
+  const {reviewBinding} = await review.json()
+  const approve = () => route(new Request(url, {method: 'POST',
+    headers: {...headers, origin: portal, 'content-type': 'application/json'},
+    body: JSON.stringify({manifestVersion: version, reviewBinding})}))
+  originalReply = Buffer.alloc(original.length, 1)
+  assert.equal((await approve()).status, 502)
+  originalReply = original
+  assert.deepEqual(await (await approve()).json(), receipt)
+  assert.equal(jobs.filter(operation => operation === 'submit-agreement-signature').length, 1)
+})
 
 test('an explicit review handoff can invoke only the current wallet with authoritative signing bytes', async () => {
   let returned = draft
